@@ -391,6 +391,108 @@ nothing is a failure, unless `new` is already present, which is reported as
 🧠 Already Applied the way a re-run hunk is. A malformed line fails rather
 than being skipped. The file is backed up first, so `--revert` undoes it.
 
+### Structured Edits (`! SET`, `! DEL`, `! APPEND`)
+
+In a JSON or XML file, a patch can name a value by where it is in the document
+instead of quoting the text around it:
+
+```text
+--- a/package.json
+@ Bump to 1.1.0 and add a lint script
+! SET .version = "1.1.0"
+! SET .scripts.lint = "eslint ."
+! APPEND .keywords = "cli"
+! DEL .scripts.prepublish
+
+--- a/pom.xml
+@ Move to JUnit 4.13.2
+! SET //dependency[artifactId='junit']/version = 4.13.2
+! APPEND /project/dependencies = <dependency><groupId>org.mockito</groupId><artifactId>mockito-core</artifactId></dependency>
+```
+
+A search/replace block breaks when the file is indented differently from what
+the patch author pictured. These do not look at the formatting at all.
+
+**Nothing else in the file changes.** The file is not parsed and written back.
+xtrpatch finds the span of text the value occupies and rewrites that span, so
+indentation, key order, comments, inline arrays, number spellings, line
+endings, the XML declaration, attribute quotes and namespace prefixes all stay
+byte-for-byte as they were. What is added is laid out like its neighbours:
+same indentation, same line endings, one line or several as the entry before
+it is.
+
+The format is read from the file's content, not its name: a file that starts
+with `<` is XML, and one that starts like JSON is JSON. So `.babelrc`,
+`composer.lock`, `*.csproj` and `*.svg` all work. JSON with `//` and `/* */`
+comments and trailing commas (`tsconfig.json`, `.vscode/settings.json`) is
+read too. YAML and TOML are not supported yet and say so; use a block for
+those.
+
+| | JSON | XML |
+| --- | --- | --- |
+| `! SET path = value` | Replaces the value, or adds the key at the end of its object. Missing objects on the way are created. | Replaces an element's text or an attribute's value. A missing element or attribute is created, and so are missing elements on the way. |
+| `! DEL path` | Removes a key or an array item. | Removes an element or an attribute. |
+| `! APPEND path = value` | Adds the value to the end of an array, creating the array if the key is missing. | Adds the XML as the last children of an element, creating the element if it is missing. |
+
+**JSON paths** follow `jq`:
+
+| Path | Means |
+| --- | --- |
+| `.name` | A key of the top-level object |
+| `.scripts.build` | A key inside a key |
+| `.items[0]`, `.items[-1]` | An array item, from the start or from the end |
+| `.["odd key"]`, `.deps["@types/node"]` | A key that is not letters, digits, `_`, `$` or `-` |
+| `.` | The whole document |
+
+The value is JSON, on one line: `"text"`, `42`, `true`, `null`,
+`["a", "b"]`, `{"k": 1}`. **Strings need their double quotes**;
+`! SET .version = 1.2.0` is refused rather than guessed at.
+
+**XML paths** are a small subset of XPath:
+
+| Path | Means |
+| --- | --- |
+| `/project/version` | An element, by name from the root |
+| `//dependency` | An element anywhere in the document |
+| `/project/modules/module[2]`, `[last()]` | By position among its siblings, counted from 1 |
+| `//dependency[artifactId='junit']` | By the text of a child element |
+| `//server[@id='prod']` | By an attribute (`[@id]` tests that it is there) |
+| `//dependency[groupId='a' and artifactId='b']` | By two tests at once; `[..][..]` means the same |
+| `//name[.='old']` | By its own text |
+| `//server[@id='prod']/@port` | An attribute |
+| `/project/*[1]` | `*` is any element |
+
+* **A path has to match exactly one element.** `! SET //version = 2.0` in a
+  build file with five `<version>` elements is refused with the count, not
+  applied to all five.
+* **Names are matched as written**, prefix included. There is no namespace
+  resolution: the root of a `pom.xml` is `/project` even though it declares a
+  default namespace, and an XSLT template is `//xsl:template`.
+* **`SET` takes plain text** and escapes `&`, `<` and `>` for you. Quotes
+  around the value are dropped, so `= 2.0` and `= "2.0"` are the same, and
+  `= " padded "` keeps its spaces. An element that has child elements is
+  refused: name one of the children.
+* **`APPEND` takes XML written on one line.** An element that holds only other
+  elements is opened up into the file's layout, one child per line.
+
+**Running a patch twice is safe**, as it is for blocks. A `SET` to the value
+already there, an `APPEND` of something the array or element already holds,
+and a `DEL` of something already gone are reported as 🧠 Already Applied or
+⏭️ Already Absent and change nothing. The exception is anything addressed by
+position: `! DEL .items[0]` removes a different item each time it runs, and
+`! SET //dep[version='1.0']/version = 2.0` cannot find its element once it has
+worked. Prefer a selector the edit does not change.
+
+Because `APPEND` skips a value that is already present, it cannot add a
+deliberate duplicate. Use a block for that.
+
+They run after that file's search/replace blocks and before `! REPLACE`,
+`! CHMOD` and `! CHOWN`, in the order written, each seeing the result of the
+one before. One that fails does not stop the others. The file is backed up
+first, so `--revert` undoes them, and every result is parsed again before it
+is written: if an edit would leave the file malformed, it is refused and the
+file is left alone.
+
 ### Requiring a Commit (`! REQUIRES`)
 
 A patch can say which commit it builds on:

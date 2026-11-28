@@ -34,6 +34,11 @@ ATTR_DIRECTIVE_RE = re.compile(r"^!\s*(CHMOD|CHOWN)\s+(\S+)\s*$", re.IGNORECASE)
 REPLACE_DIRECTIVE_RE = re.compile(r"^!\s*REPLACE\b(.*)$", re.IGNORECASE)
 REPLACE_ARGS_RE = re.compile(r"^\s+(\S.*?)\s+=>\s+(\S.*?)\s*$")
 
+# `! SET <path> = <value>`, `! DEL <path>`, `! APPEND <path> = <value>`: an
+# edit to a JSON or XML file that names a value by where it is in the
+# document instead of quoting the text around it. See structedit.py.
+STRUCT_DIRECTIVE_RE = re.compile(r"^!\s*(SET|DEL|APPEND)\b(.*)$", re.IGNORECASE)
+
 # `! REQUIRES <commit>`: the patch builds on that commit.
 REQUIRES_DIRECTIVE_RE = re.compile(r"^!\s*REQUIRES\s+(\S+)\s*$", re.IGNORECASE)
 BLOCK_OPEN_RE = re.compile(r"^(?:<<<<|<<)\s*(\d+)?(?:[:~](\d+))?\s*$")
@@ -368,6 +373,30 @@ def parse_multi_file_patch(content, default_target=None):
             i += 1
             continue
 
+        # ! SET path = value / ! DEL path / ! APPEND path = value — structured
+        # edits, applied after the file's hunks. As with ! REPLACE, a line
+        # that does not parse is kept, with no `path`, so it fails loudly.
+        struct_match = STRUCT_DIRECTIVE_RE.match(stripped)
+        if struct_match:
+            if current_file:
+                op = struct_match.group(1).lower()
+                path, value = _split_struct_args(struct_match.group(2))
+                if (value is None) != (op == "del"):
+                    path = None
+                changes.setdefault(current_file, []).append(
+                    {
+                        "patch_line": i + 1,
+                        "op": op,
+                        "path": path,
+                        "value": value,
+                        "raw": stripped,
+                        "annotation": current_annotation,
+                    }
+                )
+                current_annotation = None
+            i += 1
+            continue
+
         # Support ':' or '~' for range hints (e.g., 10:15 or 10~15)
         # ALLOW '<<' (2 brackets) as a start marker, but ONLY if the line ends immediately
         # after the hint. This prevents matching C++ streams or bitwise shifts like '<< 5;'.
@@ -429,6 +458,32 @@ def parse_multi_file_patch(content, default_target=None):
         i += 1
 
     return changes
+
+
+def _split_struct_args(rest):
+    """
+    Split the arguments of `! SET` / `! DEL` / `! APPEND` into (path, value).
+
+    The path ends at the first `=` that is not inside quotes or brackets, so
+    `.env["A=B"] = 1` and `//item[@id='x'] = y` both split where they should.
+    value is None when there is no such `=`, and path is None when there is
+    nothing in front of it.
+    """
+    quote = None
+    depth = 0
+    for at, char in enumerate(rest):
+        if quote:
+            if char == quote:
+                quote = None
+        elif char in "\"'":
+            quote = char
+        elif char == "[":
+            depth += 1
+        elif char == "]":
+            depth = max(0, depth - 1)
+        elif char == "=" and depth == 0:
+            return rest[:at].strip() or None, rest[at + 1:].strip()
+    return rest.strip() or None, None
 
 
 def parse_requires(content):
@@ -606,8 +661,18 @@ def _is_replace_op(block):
     return block.get("op") == "replace"
 
 
+def _is_struct_op(block):
+    return block.get("op") in ("set", "del", "append")
+
+
 def _op_label(op):
     """How a directive is named in reports when it has no `@` comment."""
+    if _is_struct_op(op):
+        if op["path"] is None:
+            return op["raw"].lstrip("! ").strip()
+        if op["op"] == "del":
+            return f"DEL {op['path']}"
+        return f"{op['op'].upper()} {op['path']} = {op['value']}"
     if _is_replace_op(op):
         if op["old"] is None:
             return op["raw"].lstrip("! ").strip()
@@ -676,6 +741,87 @@ def _apply_replace_ops(filepath, ops, output_fn, items=None):
         try:
             with open(filepath, "w", newline="") as f:
                 f.write(text)
+        except OSError as e:
+            for outcome in outcomes:
+                if outcome["status"] == "APPLIED":
+                    outcome["status"] = "FAILED"
+            output_fn(f"❌ {filepath} ... FAILED TO WRITE: {e}")
+        _save_state_checksum(filepath)
+    return any(o["status"] == "FAILED" for o in outcomes)
+
+
+_STRUCT_USAGE = {
+    "set": "! SET path = value",
+    "del": "! DEL path",
+    "append": "! APPEND path = value",
+}
+
+
+def _apply_struct_ops(filepath, ops, output_fn, items=None):
+    """
+    Run `! SET` / `! DEL` / `! APPEND` directives against an existing JSON or
+    XML file, in order.
+
+    Each one stands alone: a directive that fails leaves the file as the ones
+    before it left it, and the ones after it still run. One that asks for
+    what the file already says is skipped, which is what a re-run looks
+    like. Returns True if any directive failed.
+    """
+    # Imported here so a patch without these directives never loads the
+    # JSON and XML readers. See structedit.py.
+    from xtrshow import structedit
+
+    outcomes = [
+        _record(items, op, "FAILED", auto_label=_op_label(op)) for op in ops
+    ]
+    try:
+        # Bytes, not text: the edit is a splice, and whatever line endings
+        # and encoding the file has are not this directive's to change.
+        with open(filepath, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        for op in ops:
+            output_fn(f"❌ {filepath} ... {_op_label(op)} FAILED: {e}")
+        return True
+
+    changed = False
+    for op, outcome in zip(ops, outcomes):
+        label = _op_label(op)
+        if op["path"] is None:
+            output_fn(
+                f"❌ {filepath} ... {label} FAILED: "
+                f"expected `{_STRUCT_USAGE[op['op']]}`"
+            )
+            continue
+        try:
+            new = structedit.edit(filepath, data, op["op"], op["path"], op["value"])
+        except structedit.EditError as e:
+            output_fn(f"❌ {filepath} ... {label} FAILED: {e}")
+            continue
+        except Exception as e:  # A bug in the editor, not in the patch.
+            # Nothing has been written, and `data` is still the last good
+            # result, so say so and carry on with the rest of the patch.
+            output_fn(
+                f"❌ {filepath} ... {label} FAILED: internal error "
+                f"({type(e).__name__}: {e}); nothing was changed"
+            )
+            continue
+        if new is None:
+            outcome["status"] = "SKIPPED"
+            if op["op"] == "del":
+                output_fn(f"⏭️  {filepath} ... {label} [Already Absent]")
+            else:
+                output_fn(f"🧠 {filepath} ... {label} [Already Applied]")
+            continue
+        data = new
+        changed = True
+        outcome["status"] = "APPLIED"
+        output_fn(f"🧩 {filepath} ... {label}")
+
+    if changed:
+        try:
+            with open(filepath, "wb") as f:
+                f.write(data)
         except OSError as e:
             for outcome in outcomes:
                 if outcome["status"] == "APPLIED":
@@ -1388,8 +1534,10 @@ def apply_changes(changes_dict, patch_source_path=None, allow_special_modes=Fals
             log_buffer.append(str(msg))
 
         content_blocks = [b for b in blocks if "op" not in b]
+        struct_ops = [b for b in blocks if _is_struct_op(b)]
         replace_ops = [b for b in blocks if _is_replace_op(b)]
         attr_ops = [b for b in blocks if _is_attr_op(b)]
+        content_ops = struct_ops + replace_ops
 
         version = None
         if content_blocks:
@@ -1397,12 +1545,13 @@ def apply_changes(changes_dict, patch_source_path=None, allow_special_modes=Fals
                 filepath, content_blocks, patch_source_path, output, log_buffer, items
             )
 
-        # Directives run after the file's hunks, renames before attributes.
-        if not replace_ops and not attr_ops:
+        # Directives run after the file's hunks: structured edits, then
+        # renames, then attributes.
+        if not content_ops and not attr_ops:
             continue
 
         if not os.path.exists(filepath):
-            for op in replace_ops + attr_ops:
+            for op in content_ops + attr_ops:
                 label = _op_label(op)
                 _record(items, op, "FAILED", auto_label=label)
                 output(f"❌ {filepath} ... {label} FAILED: file does not exist")
@@ -1410,16 +1559,21 @@ def apply_changes(changes_dict, patch_source_path=None, allow_special_modes=Fals
             if version is None:
                 # Directive-only change: back up first so --revert can put the
                 # old contents, mode and owner back.
-                if replace_ops:
+                if content_ops:
                     _verify_checksum(filepath)
                 backup_path, version = create_backup(filepath)
                 if backup_path and patch_source_path:
                     archive_patch_file(patch_source_path, filepath, version)
                 elif not backup_path:
                     version = 0
+            failed = bool(struct_ops) and _apply_struct_ops(
+                filepath, struct_ops, output, items
+            )
             if replace_ops and _apply_replace_ops(
                 filepath, replace_ops, output, items
             ):
+                failed = True
+            if failed:
                 save_error_report(filepath, version, "\n".join(log_buffer))
             _apply_attribute_ops(
                 filepath, attr_ops, output, allow_special_modes, items
