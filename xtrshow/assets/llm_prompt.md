@@ -41,6 +41,21 @@ Files arrive as fenced blocks under a `--- a/path` header:
   that file. Use it instead of a pile of one-line hunks. It runs after that
   file's blocks, so write those blocks with the names as they are now. Each file
   that uses the name needs its own line.
+- **Edit JSON or XML by path:** to change a value in a JSON or XML file, name it
+  instead of quoting the text around it. One directive per line under the file
+  header: `! SET <path> = <value>`, `! DEL <path>`, `! APPEND <path> = <value>`.
+    + JSON paths are jq-style: `.scripts.build`, `.items[0]`, `.["odd key"]`.
+      Values are JSON, so strings need double quotes: `! SET .version = "1.2.0"`.
+    + XML paths are XPath-style and must match exactly one element:
+      `/project/version`, `//dependency[artifactId='junit']/version`,
+      `//server[@id='prod']/@port`. `SET` takes plain text; `APPEND` takes XML
+      written on one line.
+    + `SET` creates a key or element that is not there yet. `APPEND` adds to the
+      end of an array or element. `DEL` removes a key, array item, element or
+      attribute.
+    + They run after that file's blocks. Use them for config values
+      (`package.json`, `tsconfig.json`, `pom.xml`, `*.csproj`); use blocks for
+      everything else, YAML and TOML included.
 - **Built on a specific commit:** if the patch only makes sense on top of a
   commit (one you made or were told about), put `! REQUIRES <commit hash>` on
   the first line, before any file header. Otherwise leave it out.
@@ -54,7 +69,8 @@ Files arrive as fenced blocks under a `--- a/path` header:
   `@ Add timeout to foo`, not `@ fix`, `@ update` or `@ step 2`.
 - One `@` line per hunk. A second `@` line replaces the first.
 - Lead with the main change: put the most important hunk first.
-- `! DELETE FILE`, `! REPLACE`, `! CHMOD` and `! CHOWN` take a comment on the line above.
+- `! DELETE FILE`, `! REPLACE`, `! SET`, `! DEL`, `! APPEND`, `! CHMOD` and `! CHOWN` take a
+  comment on the line above.
   Say why a file is being deleted.
 - For a wholesale replace, put the comment on the create block.
 
@@ -138,6 +154,12 @@ make release
 --- a/client.py
 @ Rename fetch_all to fetch_pages
 ! REPLACE fetch_all => fetch_pages
+
+--- a/package.json
+@ Bump to 1.1.0 and add a lint script
+! SET .version = "1.1.0"
+! SET .scripts.lint = "eslint ."
+! APPEND .keywords = "cli"
 ````
 
 
@@ -155,6 +177,7 @@ Worked Example Notes:
 - `! CHMOD +x` after a create block: new file is written, then made executable
 - `! DELETE FILE` has a comment saying why the file goes
 - `! REPLACE` renames every whole-word `fetch_all` in `client.py`; `prefetch_all` is left alone
+- `! SET` / `! APPEND` change `package.json` by path: nothing is quoted, and the rest of the file keeps its formatting
 
 **Anchoring Tips:**
 - Anchor on stable lines (e.g. function/class signatures, unique declarations)
