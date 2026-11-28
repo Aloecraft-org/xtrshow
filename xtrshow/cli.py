@@ -458,6 +458,23 @@ def main_curses(stdscr, root_node, hidden_count):
                 continue  # Return to tree view
 
 
+def render_prompt(text, version=None):
+    """
+    Stamp the xtrshow version into the bundled prompt, just under its title.
+
+    The version comes from the installed distribution (get_version), so the
+    asset file itself stays version-free and never needs a release bump. A
+    prompt pasted into a chat then records which xtrshow it describes.
+    """
+    if version is None:
+        version = get_version()
+    stamp = f"_xtrshow {version}_"
+    lines = text.splitlines(keepends=True)
+    if lines and lines[0].startswith("# "):
+        return lines[0] + "\n" + stamp + "\n" + "".join(lines[1:])
+    return stamp + "\n\n" + text
+
+
 def main():
     parser = argparse.ArgumentParser(description="Interactive file tree selector")
     parser.add_argument(
@@ -529,7 +546,7 @@ def main():
     if args.prompt:
         prompt_path = Path(__file__).parent / "assets" / "llm_prompt.md"
         try:
-            print(prompt_path.read_text())
+            print(render_prompt(prompt_path.read_text()))
         except FileNotFoundError:
             print(f"Error: prompt file not found at {prompt_path}", file=sys.stderr)
             sys.exit(1)
