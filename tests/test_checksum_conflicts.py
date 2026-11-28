@@ -20,7 +20,8 @@ from xtrshow.repatch import (
 def test_compute_checksum(tmp_path):
     """SHA256 output matches hashlib directly."""
     f = tmp_path / "data.txt"
-    f.write_text("hello world\n")
+    # Bytes: write_text would make the line ending "\r\n" on Windows.
+    f.write_bytes(b"hello world\n")
 
     expected = hashlib.sha256(b"hello world\n").hexdigest()
     assert _compute_checksum(f) == expected

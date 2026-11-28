@@ -19,9 +19,11 @@ except ImportError:  # pragma: no cover - Windows
 
 from xtrshow import (
     XTR_DIRNAME,
+    absolute,
     backup_root as default_backup_root,
     get_version,
     migrate_legacy_state,
+    use_utf8_output,
 )
 
 # Subdirectory of .xtr/backup/ that mirrors targets living outside the cwd.
@@ -706,7 +708,7 @@ def _apply_replace_ops(filepath, ops, output_fn, items=None):
     ]
     try:
         # newline="" both ways: a rename has no business changing line endings.
-        with open(filepath, "r", newline="") as f:
+        with open(filepath, "r", encoding="utf-8", newline="") as f:
             text = f.read()
     except (OSError, UnicodeDecodeError) as e:
         for op in ops:
@@ -739,7 +741,7 @@ def _apply_replace_ops(filepath, ops, output_fn, items=None):
 
     if changed:
         try:
-            with open(filepath, "w", newline="") as f:
+            with open(filepath, "w", encoding="utf-8", newline="") as f:
                 f.write(text)
         except OSError as e:
             for outcome in outcomes:
@@ -884,7 +886,8 @@ def _save_attrs(src, backup_path):
         _attrs_sidecar(backup_path).write_text(
             json.dumps(
                 {"mode": f"{stat.S_IMODE(st.st_mode):04o}", "uid": st.st_uid, "gid": st.st_gid}
-            )
+            ),
+            encoding="utf-8",
         )
     except Exception as e:
         print(f"  ! Warning: Failed to save file attributes: {e}")
@@ -896,7 +899,7 @@ def _restore_attrs(backup_path, target):
     if not sidecar.exists():
         return
     try:
-        attrs = json.loads(sidecar.read_text())
+        attrs = json.loads(sidecar.read_text(encoding="utf-8"))
         os.chmod(target, int(attrs["mode"], 8))
         st = os.stat(target)
         if (st.st_uid, st.st_gid) != (attrs["uid"], attrs["gid"]) and hasattr(os, "chown"):
@@ -926,9 +929,28 @@ def _save_checksum(backup_path):
     """Write a .sha256 file next to a backup."""
     try:
         checksum = _compute_checksum(backup_path)
-        Path(str(backup_path) + ".sha256").write_text(checksum)
+        Path(str(backup_path) + ".sha256").write_text(checksum, encoding="utf-8")
     except Exception as e:
         print(f"  ! Warning: Failed to save checksum: {e}")
+
+
+def _newline_of(filepath):
+    """
+    The line ending to write a file back with: the one most of its lines
+    have, or None (the platform's own) for a file with no line breaks yet.
+
+    Hunks work on lines read with universal newlines, so every line ends in
+    "\n" by the time it is written. Left to the platform, that write turned
+    a CRLF file into LF on Linux and an LF file into CRLF on Windows: a
+    one-line patch that changed every line of the file.
+    """
+    with open(filepath, "rb") as f:
+        data = f.read()
+    crlf = data.count(b"\r\n")
+    lf = data.count(b"\n") - crlf
+    if not crlf and not lf:
+        return None
+    return "\r\n" if crlf > lf else "\n"
 
 
 def _backup_rel_path(filepath):
@@ -941,7 +963,7 @@ def _backup_rel_path(filepath):
     file's contents. Mirror the full absolute path under _abs/ instead so
     distinct targets never share a slot.
     """
-    src = Path(filepath).resolve()
+    src = absolute(filepath)
     try:
         return src.relative_to(Path.cwd())
     except ValueError:
@@ -975,7 +997,7 @@ def _save_state_checksum(filepath):
     try:
         dest = _state_checksum_path(filepath)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(_compute_checksum(filepath))
+        dest.write_text(_compute_checksum(filepath), encoding="utf-8")
     except Exception as e:
         print(f"  ! Warning: Failed to save state checksum: {e}")
 
@@ -992,7 +1014,7 @@ def _verify_checksum(filepath):
         if not state_path.exists():
             return True  # No prior recorded state, nothing to verify
 
-        expected = state_path.read_text().strip()
+        expected = state_path.read_text(encoding="utf-8").strip()
         actual = _compute_checksum(filepath)
         if actual != expected:
             print(f"  ⚠️  {filepath} has been modified externally since last patch.")
@@ -1025,7 +1047,7 @@ def get_backup_path(src_path, backup_dir_root):
 def create_backup(filepath):
     """Creates a versioned backup of the file."""
     try:
-        src = Path(filepath).resolve()
+        src = absolute(filepath)
         dest, version = get_backup_path(src, default_backup_root())
         shutil.copy2(src, dest)
         _save_checksum(dest)
@@ -1071,7 +1093,7 @@ def save_log_file(log_content, target_filepath, version_index):
         suffix = ".out" if version_index == 0 else f".{version_index}.out"
         dest = backup_dir / (filename + suffix)
 
-        with open(dest, "w") as f:
+        with open(dest, "w", encoding="utf-8") as f:
             f.write(log_content)
     except Exception as e:
         print(f"  ! Warning: Failed to save log file: {e}")
@@ -1095,7 +1117,7 @@ def save_error_report(target_filepath, version_index, log_content):
         report.append(f"Content of {orig_path.name}:")
         report.append("'''''")
         if orig_path.exists():
-            report.append(orig_path.read_text())
+            report.append(orig_path.read_text(encoding="utf-8"))
         else:
             report.append("(File not found)")
         report.append("'''''\n")
@@ -1104,7 +1126,7 @@ def save_error_report(target_filepath, version_index, log_content):
         report.append(f"Content of {patch_path.name}:")
         report.append("'''''")
         if patch_path.exists():
-            report.append(patch_path.read_text())
+            report.append(patch_path.read_text(encoding="utf-8-sig"))
         else:
             report.append("(File not found)")
         report.append("'''''\n")
@@ -1115,7 +1137,7 @@ def save_error_report(target_filepath, version_index, log_content):
         report.append(log_content)
         report.append("'''''\n")
 
-        with open(report_path, "w") as f:
+        with open(report_path, "w", encoding="utf-8") as f:
             f.write("\n".join(report))
 
         print(f"  ! Error Report generated: {report_path}")
@@ -1136,13 +1158,13 @@ def _reverted_labels(backup_dir, filename, version, target):
     archive = backup_dir / (filename + suffix)
     try:
         changes = parse_multi_file_patch(
-            archive.read_text(), default_target=str(target)
+            archive.read_text(encoding="utf-8-sig"), default_target=str(target)
         )
     except (OSError, UnicodeDecodeError):
         return []
     for path, blocks in changes.items():
         try:
-            same = Path(path).resolve() == target
+            same = absolute(path) == target
         except OSError:
             same = False
         if same:
@@ -1161,7 +1183,7 @@ def revert_file(target_file):
     result = {"path": target_file, "items": []}
     outcome = _record(result["items"], None, "FAILED")
     try:
-        target = Path(target_file).resolve()
+        target = absolute(target_file)
         backup_dir, filename = _backup_location(target)
 
         if not backup_dir.exists():
@@ -1191,6 +1213,14 @@ def revert_file(target_file):
         print(f"  Source: {latest_backup} (v{latest_version})")
 
         shutil.copy2(latest_backup, target)
+        # copy2 brings the backup's timestamp along, and the file was not
+        # last changed back then: it was changed just now. Anything that
+        # goes by timestamps has to see that. `make` otherwise takes the
+        # restored source for older than what was built from the patched
+        # one, and git, where it has only the size and a whole-second
+        # timestamp to go by (Windows), can take the file for unchanged, so
+        # a `--revert -gc` committed nothing.
+        os.utime(target, None)
         _restore_attrs(latest_backup, target)
         print("  ✓ File restored successfully.")
 
@@ -1221,7 +1251,7 @@ def _apply_file_deletion(
 
         orig_len = 0
         try:
-            with open(filepath, "r") as f:
+            with open(filepath, "r", encoding="utf-8") as f:
                 orig_len = len(f.readlines())
         except Exception:
             pass
@@ -1280,7 +1310,7 @@ def _apply_file_creation(
             archive_patch_file(patch_source_path, filepath, version)
 
         Path(filepath).parent.mkdir(parents=True, exist_ok=True)
-        with open(filepath, "w") as f:
+        with open(filepath, "w", encoding="utf-8") as f:
             f.write(new_content)
 
         _save_state_checksum(filepath)
@@ -1314,9 +1344,11 @@ def _apply_file_rewrite(
         new_content = "".join([l + "\n" for l in new_lines])
 
         orig_len = 0
+        newline = None
         if os.path.exists(filepath):
             _verify_checksum(filepath)
-            with open(filepath, "r") as f:
+            newline = _newline_of(filepath)
+            with open(filepath, "r", encoding="utf-8") as f:
                 orig_len = len(f.readlines())
             backup_path, version = create_backup(filepath)
             if backup_path is None:
@@ -1334,7 +1366,7 @@ def _apply_file_rewrite(
             archive_patch_file(patch_source_path, filepath, version)
 
         Path(filepath).parent.mkdir(parents=True, exist_ok=True)
-        with open(filepath, "w") as f:
+        with open(filepath, "w", encoding="utf-8", newline=newline) as f:
             f.write(new_content)
 
         _save_state_checksum(filepath)
@@ -1644,7 +1676,8 @@ def _apply_content_changes(
         version = 0
 
     try:
-        with open(filepath, "r") as f:
+        newline = _newline_of(filepath)
+        with open(filepath, "r", encoding="utf-8") as f:
             file_lines = f.readlines()
     except Exception as e:
         output(f"❌ {filepath} ... ERROR READING: {e}")
@@ -1668,7 +1701,7 @@ def _apply_content_changes(
 
     successes = [h for h in hunk_stats if h["status"] == "APPLIED"]
     if successes:
-        with open(filepath, "w") as f:
+        with open(filepath, "w", encoding="utf-8", newline=newline) as f:
             f.writelines(file_lines)
     _save_state_checksum(filepath)
     return version
@@ -1680,7 +1713,7 @@ def _revert_targets(candidate):
     the candidate is a patch file, otherwise the candidate itself.
     """
     if os.path.exists(candidate) and os.path.isfile(candidate):
-        with open(candidate, "r") as f:
+        with open(candidate, "r", encoding="utf-8-sig") as f:
             try:
                 content = f.read()
                 if "--- a/" in content or "File: " in content:
@@ -1751,6 +1784,7 @@ def _run(args, paths, action, revert=False):
 
 
 def main():
+    use_utf8_output()
     parser = argparse.ArgumentParser(
         description="Apply AI-generated search/replace blocks",
         usage="%(prog)s [options] [target_file] [patch_file]",
@@ -1848,7 +1882,7 @@ def main():
         print(f"Error: File '{patch_path}' not found.")
         sys.exit(1)
 
-    with open(patch_path, "r") as f:
+    with open(patch_path, "r", encoding="utf-8-sig") as f:
         content = f.read()
 
     changes = parse_multi_file_patch(content, default_target=target_override)

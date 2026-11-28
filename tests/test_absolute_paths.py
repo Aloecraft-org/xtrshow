@@ -18,6 +18,15 @@ def _hunk(search, replace):
 # --- Header path parsing -------------------------------------------------
 
 
+def _rootless(path):
+    """
+    An absolute path as it reads after a git-style prefix: "a" + "/usr/x.py"
+    is "a/" + "usr/x.py". A Windows path has no leading slash to lose, so it
+    follows the prefix whole, as "a/C:\\src\\x.py".
+    """
+    return str(path).lstrip("/")
+
+
 def test_diff_prefix_keeps_absolute_path(tmp_path):
     """'--- a/usr/local/x.py' must not silently become relative 'usr/local/x.py'."""
     project_dir = tmp_path / "proj"
@@ -30,7 +39,7 @@ def test_diff_prefix_keeps_absolute_path(tmp_path):
 
     os.chdir(project_dir)
 
-    content = f"--- a{target}\n" + _hunk("def sup():\n    return 1", "def sup():\n    return 2")
+    content = f"--- a/{_rootless(target)}\n" + _hunk("def sup():\n    return 1", "def sup():\n    return 2")
     changes = parse_multi_file_patch(content)
 
     assert list(changes.keys()) == [str(target)]
@@ -51,7 +60,7 @@ def test_b_prefix_keeps_absolute_path(tmp_path):
 
     os.chdir(project_dir)
 
-    changes = parse_multi_file_patch(f"+++ b{target}\n" + _hunk("old", "new"))
+    changes = parse_multi_file_patch(f"+++ b/{_rootless(target)}\n" + _hunk("old", "new"))
     assert list(changes.keys()) == [str(target)]
 
     apply_changes(changes)
@@ -102,7 +111,8 @@ def test_out_of_tree_backup_mirrors_absolute_path(tmp_path):
 
     resolved = target.resolve()
     mirrored = Path(ABS_BACKUP_PREFIX).joinpath(
-        *[p for p in resolved.parts if p.strip("/\\")]
+        # The root goes, and a Windows drive keeps its letter: "C:\\" is "C".
+        *[p.strip("/\\").replace(":", "") for p in resolved.parts if p.strip("/\\")]
     )
     backup = project_dir / ".xtr" / "backup" / (str(mirrored) + ".orig")
 
