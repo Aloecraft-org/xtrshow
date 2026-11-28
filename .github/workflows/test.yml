@@ -35,3 +35,33 @@ jobs:
 
       - name: Run tests
         run: pytest tests/
+
+  # Windows is a supported platform (pyproject.toml pulls in windows-curses
+  # there), and paths, line endings, file modes and the default text encoding
+  # all behave differently on it. The oldest and newest Python are enough to
+  # catch that; the versions in between are covered on Linux. A separate job
+  # rather than a second matrix axis, so the Linux checks keep their names.
+  test-windows:
+    # Pinned for the same reason as the Ubuntu image above.
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      # Quoted because PowerShell is the default shell here.
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[test]"
+
+      - name: Run tests
+        run: pytest tests/
