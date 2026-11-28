@@ -4,6 +4,7 @@
 import copy
 import json
 import random
+import re
 
 import pytest
 
@@ -455,6 +456,38 @@ def test_strict_json_never_gains_a_comment_or_trailing_comma():
         json.loads(edit(PACKAGE, action, path, value))
 
 
+def test_comment_markers_inside_strings_are_text():
+    doc = '{\n  "url": "http://example.com//a",\n  "glob": "src/**/*.ts",\n  "c": "/* x */"\n}\n'
+    assert edit(doc, "set", ".d", "1") == doc.replace('"/* x */"\n', '"/* x */",\n  "d": 1\n')
+    assert edit(doc, "del", ".url") == doc.replace('  "url": "http://example.com//a",\n', "")
+    assert edit(doc, "set", ".glob", '"lib/**/*.ts"') == doc.replace("src/", "lib/")
+    assert edit(doc, "del", ".c") == doc.replace(',\n  "c": "/* x */"', "")
+
+
+def test_brackets_and_quotes_inside_strings_are_text():
+    doc = '{"a": "]}", "b": ["[", "\\"", "{"], "c}": 1}'
+    assert edit(doc, "append", ".b", '"]"') == doc.replace('"{"]', '"{", "]"]')
+    assert edit(doc, "del", ".b[1]") == doc.replace(' "\\"",', "")
+    assert edit(doc, "set", '.["c}"]', "2") == doc.replace('"c}": 1', '"c}": 2')
+
+
+def test_keys_are_compared_as_strings_not_as_spelled():
+    assert edit('{"\\u0061": 1}', "set", ".a", "2") == '{"\\u0061": 2}'
+    assert edit('{"a": 1}', "set", '.["\\u0061"]', "2") == '{"a": 2}'
+    assert edit('{"": 1, "a.b": 2}', "set", '.[""]', "3") == '{"": 3, "a.b": 2}'
+    assert edit('{"": 1, "a.b": 2}', "del", '.["a.b"]') == '{"": 1}'
+
+
+def test_del_removes_only_the_last_of_two_equal_keys():
+    assert edit('{"a": 1, "b": 2, "a": 3}', "del", ".a") == '{"a": 1, "b": 2}'
+
+
+def test_scalar_documents_and_surrounding_whitespace():
+    assert edit("  \n42\n\n", "set", ".", "43") == "  \n43\n\n"
+    assert edit('// header\n"x" // trailer', "set", ".", "null") == "// header\nnull // trailer"
+    assert "is a number, not an object" in error("42", "set", ".a", "1")
+
+
 # --- not JSON ------------------------------------------------------------
 
 
@@ -487,10 +520,14 @@ def _random_value(rng, depth=0):
     roll = rng.random()
     if depth > 2 or roll < 0.45:
         return rng.choice(
-            [1, 0, -3, 2.5, "x", "a b", "é", "", True, False, None, 'q"uote', 10**20]
+            [
+                1, 0, -3, 2.5, "x", "a b", "é", "😀", "", True, False, None, 'q"uote', 10**20,
+                # Strings that look like the syntax around them.
+                "http://x/y", "/* not a comment */", "a // b", "]", "}", ",", "back\\slash",
+            ]
         )
     if roll < 0.75:
-        keys = ["a", "b", "c", "d-e", "f g", "$h", "0"]
+        keys = ["a", "b", "c", "d-e", "f g", "$h", "0", "", "k]", 'k"q', "é", "a.b", "//"]
         return {rng.choice(keys): _random_value(rng, depth + 1) for _ in range(rng.randint(0, 4))}
     return [_random_value(rng, depth + 1) for _ in range(rng.randint(0, 4))]
 
@@ -547,59 +584,157 @@ def _same(a, b):
     return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
 
 
-def test_random_edits_match_a_model():
+def _random_step(rng, model, doc, read):
     """
-    Thousands of edits to documents in every layout, each compared with the
-    same change made to the parsed value. Layout is checked by the tests
-    above; this one is about never producing the wrong document.
+    One random edit to `doc`, checked against the same change to `model`.
+
+    Returns (model, doc) as they stand afterwards, or None when the roll
+    picked something that cannot be done to this document. `read` turns the
+    edited text into a value by a route that shares no code with jsonedit.
     """
-    rng = random.Random(20261128)
-    checked = 0
-    while checked < 1500:
+    path = rng.choice(list(_all_paths(model)))
+    action = rng.choice(["set", "new", "del", "append"])
+    value = _random_value(rng, 1)
+    written = json.dumps(value, ensure_ascii=False)
+    expected = copy.deepcopy(model)
+    rerunnable = True
+
+    if action == "set":
+        if path:
+            _at(expected, path[:-1])[path[-1]] = value
+        else:
+            expected = value
+        directive = ("set", _write_path(path), written)
+    elif action == "new":
+        target = _at(expected, path)
+        if not isinstance(target, dict) or "new" in target:
+            return None
+        target["new"] = {"key 2": value}
+        directive = ("set", _write_path(path + ("new", "key 2")), written)
+    elif action == "del":
+        if not path:
+            return None
+        del _at(expected, path[:-1])[path[-1]]
+        directive = ("del", _write_path(path), None)
+        # By index, a second run removes whatever moved into the gap.
+        rerunnable = not isinstance(path[-1], int)
+    else:
+        target = _at(expected, path)
+        if not isinstance(target, list):
+            return None
+        if not any(_same(item, value) for item in target):
+            target.append(value)
+        directive = ("append", _write_path(path), written)
+
+    out = edit(doc, *directive)
+    out = doc if out is None else out
+    assert _same(read(out), expected), (doc, directive, out)
+    if rerunnable:
+        assert edit(out, *directive) is None, (out, directive)
+    return expected, out
+
+
+def _run_sequences(rng, lay_out, read, total):
+    steps = 0
+    while steps < total:
         model = _random_value(rng)
         if not isinstance(model, (dict, list)):
             continue
-        doc = _random_layout(rng, model)
-        path = rng.choice(list(_all_paths(model)))
-        action = rng.choice(["set", "new", "del", "append"])
-        value = _random_value(rng, 1)
-        written = json.dumps(value, ensure_ascii=False)
-        expected = copy.deepcopy(model)
+        doc = lay_out(rng, model)
+        for _ in range(6):
+            if not isinstance(model, (dict, list)):
+                break
+            result = _random_step(rng, model, doc, read)
+            if result is not None:
+                model, doc = result
+                steps += 1
 
-        if action == "set":
-            if path:
-                _at(expected, path[:-1])[path[-1]] = value
+
+def test_random_edit_sequences_match_a_model():
+    """
+    Runs of edits to documents in every layout, each compared with the same
+    change made to the parsed value, and each then run a second time to see
+    that it does nothing. Layout is checked by the tests above; this one is
+    about never producing the wrong document, including from the state an
+    earlier edit left behind.
+    """
+    _run_sequences(random.Random(20261128), _random_layout, json.loads, 3000)
+
+
+_STRING_OR_COMMENT = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.S)
+
+
+def _without_comments(text):
+    """
+    JSON-with-comments to JSON, by a route that shares nothing with jsonedit:
+    drop the comments, then the commas left dangling before a bracket.
+    """
+    kept, pos = [""], 0
+    for match in _STRING_OR_COMMENT.finditer(text):
+        kept[-1] += text[pos:match.start()]
+        if match.group().startswith('"'):
+            kept.extend([match.group(), ""])
+        pos = match.end()
+    kept[-1] += text[pos:]
+    # Even entries are the text between strings, odd entries the strings.
+    kept[::2] = [re.sub(r",(\s*[}\]])", r"\1", part) for part in kept[::2]]
+    return "".join(kept)
+
+
+def _commented_layout(rng, value):
+    """An indented document with comments and trailing commas scattered in."""
+    lines = json.dumps(value, indent=rng.choice([2, 4]), ensure_ascii=False).split("\n")
+    out = []
+    for index, line in enumerate(lines):
+        following = lines[index + 1].strip() if index + 1 < len(lines) else ""
+        closes_next = following[:1] in ("}", "]")
+        if line.strip() and not line.endswith((",", "{", "[")) and closes_next and rng.random() < 0.4:
+            line += ","
+        roll = rng.random()
+        if roll < 0.2:
+            # Comment text chosen to look like structure.
+            line += " // note" + rng.choice(["", " }", ' "', " ,", " /*", " ]"])
+        elif roll < 0.3:
+            line += " /* note */"
+        elif roll < 0.35 and following:
+            line += "\n  // on its own line"
+        elif roll < 0.4 and following:
+            line += "\n  /* over\n   two lines */"
+        out.append(line)
+    return "\n".join(out) + "\n"
+
+
+def test_random_edit_sequences_through_comments_and_trailing_commas():
+    """The same, on documents only the comment-reading half of jsonedit accepts."""
+    _run_sequences(
+        random.Random(1128),
+        _commented_layout,
+        lambda text: json.loads(_without_comments(text)),
+        3000,
+    )
+
+
+def test_additions_never_lose_a_comment():
+    """SET of a new key and APPEND add text. They have no business removing any."""
+    rng = random.Random(7)
+    checked = 0
+    while checked < 500:
+        model = _random_value(rng)
+        if not isinstance(model, dict):
+            continue
+        doc = _commented_layout(rng, model)
+        comments = sorted(m.group() for m in _STRING_OR_COMMENT.finditer(doc) if m.group()[0] == "/")
+        for path in _all_paths(model):
+            target = _at(model, path)
+            if isinstance(target, dict) and "added" not in target:
+                out = edit(doc, "set", _write_path(path + ("added",)), '{"k": [1]}')
+            elif isinstance(target, list):
+                out = edit(doc, "append", _write_path(path), '"an added value"')
             else:
-                expected = value
-            out = edit(doc, "set", _write_path(path), written)
-            if out is None:
-                assert _same(_at(model, path), value)
-                out = doc
-        elif action == "new":
-            target = _at(expected, path)
-            if not isinstance(target, dict) or "new" in target:
                 continue
-            target["new"] = {"key 2": value}
-            out = edit(doc, "set", _write_path(path + ("new", "key 2")), written)
-        elif action == "del":
-            if not path:
-                continue
-            del _at(expected, path[:-1])[path[-1]]
-            out = edit(doc, "del", _write_path(path))
-        else:
-            target = _at(expected, path)
-            if not isinstance(target, list):
-                continue
-            present = any(_same(item, value) for item in target)
-            if not present:
-                target.append(value)
-            out = edit(doc, "append", _write_path(path), written)
-            assert (out is None) == present
-            out = doc if out is None else out
-
-        assert out is not None
-        assert _same(json.loads(out), expected), (doc, action, path, written, out)
-        checked += 1
+            after = sorted(m.group() for m in _STRING_OR_COMMENT.finditer(out) if m.group()[0] == "/")
+            assert after == comments, (doc, path, out)
+            checked += 1
 
 
 def test_verify_refuses_a_result_that_does_not_parse(monkeypatch):

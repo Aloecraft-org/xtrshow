@@ -1,6 +1,7 @@
 # ./tests/test_xmledit.py
 # License: Apache-2.0 (disclaimer at bottom of file)
 """xmledit: set, delete and append in XML bytes, touching nothing else."""
+import random
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -201,7 +202,7 @@ def test_set_attribute_keeps_its_quote_style():
 
 def test_set_attribute_adds_it_after_the_others():
     assert edit(POM, "set", "/project/server/@host", 'a "b" <c> &') == POM.replace(
-        "port='80'/>", "port='80' host=\"a &quot;b&quot; &lt;c> &amp;\"/>"
+        "port='80'/>", "port='80' host='a \"b\" &lt;c> &amp;'/>"
     )
     assert edit(POM, "set", "/project/version/@x", "1") == POM.replace(
         "<version>1.0.0", '<version x="1">1.0.0'
@@ -472,6 +473,266 @@ def test_verify_refuses_a_result_that_does_not_parse(monkeypatch):
     """The net under everything else: a bad splice is caught, not written."""
     monkeypatch.setattr(xmledit, "_splice", lambda raw, edits: raw[:-3])
     assert "internal error, nothing was changed" in error(POM, "set", "/project/version", "2")
+
+
+# --- markup that is easy to misread ---------------------------------------
+#
+# expat says where a tag starts and nothing else about its layout, so the
+# end of the tag and the place of each attribute are found by a scanner in
+# xmledit. These are the inputs that would fool a careless one.
+
+
+@pytest.mark.parametrize(
+    "doc, action, path, value, expected",
+    [
+        # > and /> inside an attribute value do not end the tag.
+        ('<a><b x="1>2" y=\'3\'>t</b></a>', "set", "/a/b/@y", "4",
+         '<a><b x="1>2" y=\'4\'>t</b></a>'),
+        ('<a><b x="1>2">t</b></a>', "set", "/a/b", "u", '<a><b x="1>2">u</b></a>'),
+        ('<a><b x="/>" y="1"/></a>', "set", "/a/b/@y", "2", '<a><b x="/>" y="2"/></a>'),
+        ('<a><b x="/>"/></a>', "set", "/a/b", "u", '<a><b x="/>">u</b></a>'),
+        # The other kind of quote inside a value does not end the value.
+        ('<a><b x="it\'s" y=\'say "hi"\'>t</b></a>', "set", "/a/b/@y", "z",
+         '<a><b x="it\'s" y=\'z\'>t</b></a>'),
+        # Space around the = of an attribute.
+        ('<a><b x = "1"  y= \'2\'>t</b></a>', "set", "/a/b/@x", "9",
+         '<a><b x = "9"  y= \'2\'>t</b></a>'),
+        # Space inside an end tag.
+        ("<a><v>1</v ><w>2</w\n></a >", "set", "/a/v", "2", "<a><v>2</v ><w>2</w\n></a >"),
+        ("<a>\n  <v>1</v >\n  <w>2</w\n>\n</a >", "del", "/a/w", None, "<a>\n  <v>1</v >\n</a >"),
+        # A name that is the start of its sibling's name.
+        ("<a><ver>0</ver><version>1</version></a>", "set", "/a/ver", "2",
+         "<a><ver>2</ver><version>1</version></a>"),
+        # An attribute and an element with the same name.
+        ('<a v="1"><v>2</v></a>', "set", "/a/@v", "3", '<a v="3"><v>2</v></a>'),
+        # A prefixed attribute.
+        ('<p xmlns:xsi="u" xsi:loc="a"><v>1</v></p>', "set", "/p/@xsi:loc", "b",
+         '<p xmlns:xsi="u" xsi:loc="b"><v>1</v></p>'),
+        # Things that look like elements and are not.
+        ("<a><!-- <v>0</v> --><v>1</v></a>", "set", "/a/v", "2",
+         "<a><!-- <v>0</v> --><v>2</v></a>"),
+        ("<a><n><![CDATA[</n><v>x</v>]]></n><v>1</v></a>", "set", "/a/v", "2",
+         "<a><n><![CDATA[</n><v>x</v>]]></n><v>2</v></a>"),
+        ('<?xml version="1.0"?>\n<!DOCTYPE a [<!ELEMENT a ANY>]>\n<?pi <v>?>\n<a><v>1</v></a>',
+         "set", "/a/v", "2",
+         '<?xml version="1.0"?>\n<!DOCTYPE a [<!ELEMENT a ANY>]>\n<?pi <v>?>\n<a><v>2</v></a>'),
+        # Text that would end a CDATA section if it were left alone.
+        ("<a><v>1</v></a>", "set", "/a/v", "x]]>y", "<a><v>x]]&gt;y</v></a>"),
+        # A tab in an attribute value would be read back as a space.
+        ('<a v="1"/>', "set", "/a/@v", '"a\tb"', '<a v="a&#9;b"/>'),
+        # The root itself.
+        ("<a>x</a>", "set", "/a", "y", "<a>y</a>"),
+        ("<a/>", "set", "/a", "y", "<a>y</a>"),
+        ("<a/>", "set", "/a/@v", '""', '<a v=""/>'),
+    ],
+)
+def test_markup_that_is_easy_to_misread(doc, action, path, value, expected):
+    assert edit(doc, action, path, value) == expected
+
+
+def test_offsets_are_bytes_not_characters():
+    """Multi-byte text before the edit must not shift where the edit lands."""
+    doc = '<a t="日本語"><n>日本語 😀 é</n><v k="é😀" j="1">1</v></a>'
+    assert edit(doc, "set", "/a/v", "2") == doc.replace(">1<", ">2<")
+    assert edit(doc, "set", "/a/v/@j", "2") == doc.replace('j="1"', 'j="2"')
+    assert edit(doc, "del", "/a/v/@k") == doc.replace(' k="é😀"', "")
+    assert edit(doc, "append", "/a", "<w>ü</w>") == doc.replace("</a>", "<w>ü</w></a>")
+
+
+def test_text_equal_once_entities_are_read_is_a_no_op():
+    assert edit("<a><v>a &amp; b &#x41;</v></a>", "set", "/a/v", "a & b A") is None
+
+
+def test_set_in_windows_1252():
+    doc = '<?xml version="1.0" encoding="windows-1252"?><a><v>1</v></a>'
+    out = xmledit.edit(doc.encode("cp1252"), "set", "/a/v", "€ é ✓")
+    # The euro sign exists in this encoding; the check mark does not.
+    assert out == doc.replace("1</v>", "€ é &#10003;</v>").encode("cp1252")
+
+
+# --- layout of what gets added, continued ----------------------------------
+
+
+def test_append_under_a_comment_in_an_otherwise_empty_block():
+    doc = "<a>\n  <deps>\n    <!-- none yet -->\n  </deps>\n</a>\n"
+    assert edit(doc, "append", "/a/deps", "<dep><id>x</id></dep>") == (
+        "<a>\n  <deps>\n    <!-- none yet -->\n    <dep>\n      <id>x</id>\n    </dep>\n"
+        "  </deps>\n</a>\n"
+    )
+    inline = "<a>\n  <deps><!-- none yet --></deps>\n</a>\n"
+    assert edit(inline, "append", "/a/deps", "<dep/>") == inline.replace(
+        "--></deps>", "--><dep/></deps>"
+    )
+
+
+def test_a_new_attribute_is_written_like_the_last_one():
+    one_per_line = "<a>\n  <b\n      x=\"1\"\n      y='2'\n  />\n</a>\n"
+    assert edit(one_per_line, "set", "/a/b/@z", "it's") == one_per_line.replace(
+        "y='2'\n", "y='2'\n      z='it&apos;s'\n"
+    )
+    aligned = '<a>\r\n  <b x="1"\r\n     y="2">t</b>\r\n</a>\r\n'
+    assert edit(aligned, "set", "/a/b/@z", "9") == aligned.replace(
+        'y="2">', 'y="2"\r\n     z="9">'
+    )
+
+
+def test_del_of_the_only_child_leaves_the_parents_tags_where_they_were():
+    doc = "<a>\n  <b>\n    <c/>\n  </b>\n</a>\n"
+    assert edit(doc, "del", "/a/b/c") == "<a>\n  <b>\n  </b>\n</a>\n"
+
+
+def test_append_goes_before_trailing_text():
+    doc = "<a>\n  <b/>\n  tail\n</a>\n"
+    assert edit(doc, "append", "/a", "<c/>") == "<a>\n  <b/>\n  <c/>\n  tail\n</a>\n"
+
+
+# --- every edit, checked against a model ----------------------------------
+
+
+class _Model:
+    """What a document should contain, kept beside the text being edited."""
+
+    def __init__(self, name):
+        self.name = name
+        self.attrs = {}
+        self.text = ""
+        self.kids = []
+
+
+_NAMES = ["a", "b", "c", "item", "x-y", "n.s", "_q"]
+_TEXTS = ["", "1", "two words", "a & b", "<lt>", "é😀", 'it\'s "q"', "x]]>y", "  pad  "]
+
+
+def _escaped(text):
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _random_tree(rng, depth=0):
+    node = _Model(rng.choice(_NAMES))
+    for key in rng.sample(["id", "k", "r_s", "x"], rng.randint(0, 2)):
+        node.attrs[key] = rng.choice(_TEXTS)
+    if depth < 3 and rng.random() < 0.6:
+        node.kids = [_random_tree(rng, depth + 1) for _ in range(rng.randint(1, 4))]
+    else:
+        node.text = rng.choice(_TEXTS)
+    return node
+
+
+def _write_tree(rng, node, style, indent=""):
+    """Serialize a model in one of several layouts, with varied tag spelling."""
+    quote = '"' if style == "inline" else rng.choice(["\"", "'"])
+    gap = " " if style == "inline" else rng.choice([" ", "  ", "\n" + indent + "    "])
+    attrs = ""
+    for key, value in node.attrs.items():
+        value = _escaped(value).replace(quote, "&quot;" if quote == '"' else "&apos;")
+        attrs += f"{gap}{key}={quote}{value}{quote}"
+    if not node.kids:
+        if node.text == "" and rng.random() < 0.5:
+            return f"<{node.name}{attrs}{rng.choice(['', ' '])}/>"
+        return f"<{node.name}{attrs}>{_escaped(node.text)}</{node.name}>"
+    if style == "inline":
+        body = "".join(_write_tree(rng, kid, style) for kid in node.kids)
+        return f"<{node.name}{attrs}>{body}</{node.name}>"
+    inner = indent + style
+    body = ""
+    for kid in node.kids:
+        body += "\n" + inner + _write_tree(rng, kid, style, inner)
+        body += " <!-- note -->" if rng.random() < 0.1 else ""
+    return f"<{node.name}{attrs}>{body}\n{indent}</{node.name}>"
+
+
+def _shape(node):
+    text = node.text if not node.kids else ""
+    return (node.name, sorted(node.attrs.items()), text, [_shape(k) for k in node.kids])
+
+
+def _shape_read(element):
+    kids = list(element)
+    text = (element.text or "") if not kids else ""
+    # A parent emptied by DEL keeps the line breaks its children sat between.
+    text = text if text.strip() else ""
+    return (element.tag, sorted(element.attrib.items()), text, [_shape_read(k) for k in kids])
+
+
+def _numbered(node, path, out):
+    """Every node with a path that names exactly it, by position."""
+    out.append((node, path))
+    seen = {}
+    for kid in node.kids:
+        seen[kid.name] = seen.get(kid.name, 0) + 1
+        _numbered(kid, f"{path}/{kid.name}[{seen[kid.name]}]", out)
+    return out
+
+
+def _random_xml_step(rng, root):
+    """Change the model at random; return the directive that asks for the same."""
+    nodes = _numbered(root, "/" + root.name, [])
+    node, path = rng.choice(nodes)
+    leafy = not node.kids and not node.text.strip()
+    action = rng.choice(["text", "attr", "del-attr", "del", "append", "create"])
+    if action == "text" and not node.kids:
+        node.text = rng.choice(_TEXTS)
+        return "set", path, f'"{node.text}"'
+    if action == "attr":
+        key = rng.choice(["id", "k", "new", "r_s"])
+        node.attrs[key] = rng.choice(_TEXTS)
+        return "set", f"{path}/@{key}", f'"{node.attrs[key]}"'
+    if action == "del-attr" and node.attrs:
+        key = rng.choice(sorted(node.attrs))
+        del node.attrs[key]
+        return "del", f"{path}/@{key}", None
+    if action == "del" and node is not root:
+        parent = next(n for n, _path in nodes if node in n.kids)
+        parent.kids.remove(node)
+        return "del", path, None
+    if action == "append" and (node.kids or leafy):
+        added = _Model("added")
+        added.attrs["u"] = str(rng.randint(0, 10**9))
+        inner = ""
+        if rng.random() < 0.5:
+            child = _Model("g")
+            child.text = "t"
+            added.kids, inner = [child], "<g>t</g>"
+        node.text = ""
+        node.kids.append(added)
+        return "append", path, f'<added u="{added.attrs["u"]}">{inner}</added>'
+    if action == "create" and (node.kids or leafy) and all(k.name != "made" for k in node.kids):
+        made, deep = _Model("made"), _Model("deep")
+        deep.text, made.kids = "v", [deep]
+        node.text = ""
+        node.kids.append(made)
+        return "set", f"{path}/made/deep", "v"
+    return None
+
+
+def test_random_edit_sequences_match_a_model():
+    """
+    Runs of edits on documents in several layouts, with multi-line tags,
+    both quote styles, CRLF and a byte order mark in the mix. After every
+    edit the result is read with ElementTree, which shares no code with
+    xmledit, and compared with the same changes made to a plain model.
+    """
+    rng = random.Random(20261128)
+    steps = 0
+    while steps < 3000:
+        root = _random_tree(rng)
+        style = rng.choice(["inline", "  ", "    ", "\t"])
+        head = rng.choice(
+            ["", '<?xml version="1.0" encoding="UTF-8"?>\n', '﻿<?xml version="1.0"?>\n<!-- top -->\n']
+        )
+        doc = head + _write_tree(rng, root, style) + rng.choice(["", "\n"])
+        if rng.random() < 0.3:
+            doc = doc.replace("\n", "\r\n")
+        raw = doc.encode("utf-8")
+        for _ in range(6):
+            directive = _random_xml_step(rng, root)
+            if directive is None:
+                continue
+            out = xmledit.edit(raw, *directive)
+            raw = raw if out is None else out
+            read = ET.fromstring(raw.decode("utf-8-sig").encode("utf-8"))
+            assert _shape_read(read) == _shape(root), (directive, raw)
+            steps += 1
 
 
 # Copyright Michael Godfrey 2026 | aloecraft.org <michael@aloecraft.org>

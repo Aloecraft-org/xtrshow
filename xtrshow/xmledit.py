@@ -572,15 +572,24 @@ def _append(raw, parent, src, wrapper, style, skip_existing):
         at = parent.content_end
         return [(at, at, b"".join(transcode(src[el.start:el.end]) for el in elements))]
 
-    if content.strip() == b"" and _starts_line(raw, parent.start):
-        # An empty element on its own line becomes a block.
+    if _starts_line(raw, parent.start):
         base = _line_indent(raw, parent.start)
         inner = base + style.unit
         body = b"".join(
             style.nl + inner + transcode(_render(src, el, inner, style))
             for el in elements
         )
-        return into(body + style.nl + base)
+        if content.strip() == b"":
+            # An empty element on its own line becomes a block.
+            return into(body + style.nl + base)
+        if b"\n" in content and not "".join(parent.text).strip():
+            # A block that holds only a comment so far ("none yet"): the
+            # comment stays, and the new elements go under it.
+            kept = content.rstrip()
+            closing = content[len(kept):]
+            if b"\n" not in closing:
+                closing = style.nl + base
+            return into(kept + body + closing)
     return into(content + b"".join(transcode(src[el.start:el.end]) for el in elements))
 
 
@@ -679,9 +688,17 @@ def edit(raw, action, path, value=None):
             new = style.encode(_escape_attr(text, have.quote))
             edits = [(have.value_start, have.value_end, new)]
         else:
-            at = target.attrs[-1].value_end + 1 if target.attrs else target.name_end
-            escaped = _escape_attr(text, b'"')
-            edits = [(at, at, style.encode(f' {attr}="{escaped}"'))]
+            # After the last attribute, written the way that one is: same
+            # quotes, and on a line of its own if the tag gives each one a line.
+            at, lead, quote = target.name_end, b" ", b'"'
+            if target.attrs:
+                last = target.attrs[-1]
+                at, quote = last.value_end + 1, last.quote
+                if _starts_line(raw, last.start):
+                    lead = style.nl + _line_indent(raw, last.start)
+            value_text = style.encode(_escape_attr(text, quote))
+            new = lead + style.encode(attr) + b"=" + quote + value_text + quote
+            edits = [(at, at, new)]
     else:
         if target.children:
             raise EditError(

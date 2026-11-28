@@ -1519,6 +1519,67 @@ def test_revert_of_a_rename_is_committed(repo, run):
     assert last_message().splitlines()[0] == "[xtrpatch] Revert: Rename bar to baz"
 
 
+# --- ! SET / ! DEL / ! APPEND in a commit -----------------------------------
+
+
+@pytest.fixture
+def package(repo):
+    """The repository, with a package.json committed beside a.py."""
+    (repo / "package.json").write_text('{\n  "version": "1.0.0",\n  "keywords": ["a"]\n}\n')
+    git("add", "package.json")
+    git("commit", "-qm", "add package.json")
+    return repo
+
+
+def test_structured_edits_are_committed(package, run):
+    patch = (
+        "--- a/package.json\n"
+        "@ Bump to 1.1.0\n"
+        '! SET .version = "1.1.0"\n'
+        '! APPEND .keywords = "cli"\n'
+    )
+    code, out = run("-gc", write_patch(patch))
+    assert code == 0, out
+    assert git("show", "HEAD:package.json") == (
+        '{\n  "version": "1.1.0",\n  "keywords": ["a", "cli"]\n}\n'
+    )
+    assert last_message() == (
+        "[xtrpatch] Bump to 1.1.0\n\npackage.json\n"
+        '  - Bump to 1.1.0\n  - APPEND .keywords = "cli"'
+    )
+
+
+def test_structured_edit_that_changes_nothing_makes_no_commit(package, run):
+    code, out = run("-gc", write_patch('--- a/package.json\n! SET .version = "1.0.0"\n'))
+    assert "[Already Applied]" in out
+    assert commit_count() == 2
+
+
+def test_failed_structured_edit_counts_as_a_failure(package, run):
+    patch = (
+        "--- a/package.json\n"
+        '@ Bump\n! SET .version = "1.1.0"\n'
+        "@ Reach too far\n! SET .keywords[9] = 1\n"
+    )
+    code, out = run("-gc", write_patch(patch))
+    assert code == 1
+    assert commit_count() == 2
+
+    git("checkout", "-q", "--", "package.json")
+    code, out = run("-gc", "--git-on-error", "commit", write_patch(patch, "again.patch"))
+    assert code == 0, out
+    assert last_message().endswith("Not applied:\npackage.json\n  - Reach too far")
+
+
+def test_revert_of_a_structured_edit_is_committed(package, run):
+    patch = write_patch('--- a/package.json\n@ Bump to 1.1.0\n! SET .version = "1.1.0"\n')
+    run("-gc", patch)
+    code, out = run("--revert", "-gc", patch)
+    assert code == 0, out
+    assert '"version": "1.0.0"' in git("show", "HEAD:package.json")
+    assert last_message().splitlines()[0] == "[xtrpatch] Revert: Bump to 1.1.0"
+
+
 # --- ! REQUIRES <commit> ----------------------------------------------------
 
 

@@ -1,7 +1,10 @@
 # ./tests/test_struct_directives.py
 # License: Apache-2.0 (disclaimer at bottom of file)
 """`! SET`, `! DEL` and `! APPEND`: structured edits to JSON and XML files."""
+import os
+import stat
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -435,6 +438,113 @@ def test_the_json_and_xml_readers_load_only_when_a_directive_needs_them(proj):
     )
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert done.stdout.strip().splitlines()[-1] == "[]", done.stdout + done.stderr
+
+
+# --- the file around the edit --------------------------------------------
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_the_files_mode_is_kept(proj):
+    os.chmod(proj / "package.json", 0o640)
+    apply('--- a/package.json\n! SET .version = "2.0.0"\n')
+    assert stat.S_IMODE(os.stat(proj / "package.json").st_mode) == 0o640
+
+
+def test_a_write_that_fails_is_reported_and_counted(proj, monkeypatch, capsys):
+    real_open = open
+
+    def refuse_writes(path, mode="r", *args, **kwargs):
+        if mode == "wb" and str(path) == "package.json":
+            raise PermissionError(13, "Permission denied")
+        return real_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", refuse_writes)
+    results = apply('--- a/package.json\n! SET .version = "2.0.0"\n! DEL .nope\n')
+    assert statuses(results) == ["FAILED", "SKIPPED"]
+    assert "FAILED TO WRITE" in capsys.readouterr().out
+    assert (proj / "package.json").read_text() == PACKAGE
+
+
+def test_an_edit_made_outside_xtrpatch_is_noticed_before_the_next_one(proj, capsys):
+    apply('--- a/package.json\n! SET .version = "1.1.0"\n')
+    capsys.readouterr()
+    apply('--- a/package.json\n! SET .version = "1.2.0"\n')
+    assert "modified externally" not in capsys.readouterr().out
+
+    text = (proj / "package.json").read_text()
+    (proj / "package.json").write_text(text.replace("demo", "edited by hand"))
+    apply('--- a/package.json\n! SET .version = "1.3.0"\n')
+    assert "package.json has been modified externally" in capsys.readouterr().out
+
+
+def test_a_patch_without_a_header_takes_its_target_from_the_command_line(proj, monkeypatch):
+    (proj / "p.patch").write_text('! SET .version = "1.1.0"\n! APPEND .keywords = "cli"\n')
+    monkeypatch.setattr(sys, "argv", ["xtrpatch", "package.json", "p.patch"])
+    with pytest.raises(SystemExit) as done:
+        repatch.main()
+    assert done.value.code == 0
+    text = (proj / "package.json").read_text()
+    assert '"version": "1.1.0"' in text and '["a", "b", "cli"]' in text
+
+
+def test_directives_and_chmod_in_one_file(proj):
+    results = apply('--- a/package.json\n! CHMOD 600\n! SET .private = true\n')
+    assert statuses(results) == ["APPLIED", "APPLIED"]
+    assert '"private": true' in (proj / "package.json").read_text()
+    if os.name != "nt":
+        assert stat.S_IMODE(os.stat(proj / "package.json").st_mode) == 0o600
+
+
+# --- what the documentation tells a model to write ------------------------
+
+
+def _fenced_examples(markdown, fence):
+    """The bodies of every block opened and closed by `fence` on its own line."""
+    blocks, current = [], None
+    for line in markdown.splitlines():
+        if line.strip() == fence or (current is None and line.strip() == fence + "text"):
+            if current is None:
+                current = []
+            else:
+                blocks.append("\n".join(current) + "\n")
+                current = None
+        elif current is not None:
+            current.append(line)
+    return blocks
+
+
+def test_the_prompts_worked_example_parses_to_the_directives_it_shows():
+    """
+    The prompt is the only specification a model ever sees. If its example
+    stops parsing the way it reads, every patch written from it is wrong.
+    """
+    prompt = (Path(repatch.__file__).parent / "assets" / "llm_prompt.md").read_text()
+    examples = [b for b in _fenced_examples(prompt, "````") if "package.json" in b]
+    assert len(examples) == 1
+    changes = parse_multi_file_patch(examples[0])
+    assert [(op["op"], op["path"], op["value"]) for op in changes["package.json"]] == [
+        ("set", ".version", '"1.1.0"'),
+        ("set", ".scripts.lint", '"eslint ."'),
+        ("append", ".keywords", '"cli"'),
+    ]
+    assert changes["package.json"][0]["annotation"] == "Bump to 1.1.0 and add a lint script"
+
+
+def test_the_guides_example_applies_as_written(proj):
+    """The first example in the Getting Started section, run for real."""
+    guide = (Path(__file__).resolve().parent.parent / "doc" / "GETTING_STARTED.md").read_text()
+    section = guide.split("### Structured Edits", 1)[1]
+    example = _fenced_examples(section, "```")[0]
+    (proj / "package.json").write_text(PACKAGE.replace('"build": "tsc"', '"build": "tsc",\n    "prepublish": "x"'))
+    (proj / "pom.xml").write_text(
+        POM.replace("<artifactId>junit</artifactId>", "<groupId>junit</groupId>\n      <artifactId>junit</artifactId>")
+    )
+    results = apply(example)
+    assert statuses(results) == ["APPLIED"] * 6
+    package = (proj / "package.json").read_text()
+    assert '"lint": "eslint ."' in package and "prepublish" not in package
+    pom = (proj / "pom.xml").read_text()
+    assert "<version>4.13.2</version>" in pom and "<artifactId>mockito-core</artifactId>" in pom
 
 
 # Copyright Michael Godfrey 2026 | aloecraft.org <michael@aloecraft.org>
