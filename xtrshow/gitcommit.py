@@ -54,9 +54,40 @@ class GitError(Exception):
 def is_interactive():
     """Whether there is someone to answer a prompt."""
     try:
-        return sys.stdin.isatty()
+        if not sys.stdin.isatty():
+            return False
     except (AttributeError, ValueError):
         return False
+    if os.name == "nt":
+        return _is_console(sys.stdin)
+    return True
+
+
+def _is_console(stream):
+    """
+    Whether a stream that says it is a terminal is a Windows console.
+
+    isatty() is true there for every character device, and NUL is one: a
+    process started with no input at all (a scheduled task, a CI step,
+    `< NUL`) looked interactive and was shown a prompt nobody could answer.
+    Only a console has a console mode. When that cannot be asked, isatty()'s
+    answer stands.
+    """
+    try:
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetConsoleMode.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.GetConsoleMode.restype = wintypes.BOOL
+        handle = msvcrt.get_osfhandle(stream.fileno())
+        return bool(kernel32.GetConsoleMode(handle, ctypes.byref(wintypes.DWORD())))
+    except Exception:
+        return True
 
 
 def confirm(question):

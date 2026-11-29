@@ -436,7 +436,11 @@ def test_the_json_and_xml_readers_load_only_when_a_directive_needs_them(proj):
         "print([m for m in ('xtrshow.structedit', 'xtrshow.jsonedit', "
         "'xtrshow.xmledit', 'xml.parsers.expat') if m in sys.modules])"
     )
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    # UTF-8 mode: the status lines carry emoji, and this calls apply_changes
+    # directly, without the entry point that makes a Windows pipe UTF-8.
+    done = subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", code], capture_output=True, encoding="utf-8"
+    )
     assert done.stdout.strip().splitlines()[-1] == "[]", done.stdout + done.stderr
 
 
@@ -518,7 +522,9 @@ def test_the_prompts_worked_example_parses_to_the_directives_it_shows():
     The prompt is the only specification a model ever sees. If its example
     stops parsing the way it reads, every patch written from it is wrong.
     """
-    prompt = (Path(repatch.__file__).parent / "assets" / "llm_prompt.md").read_text()
+    prompt = (Path(repatch.__file__).parent / "assets" / "llm_prompt.md").read_text(
+        encoding="utf-8"
+    )
     examples = [b for b in _fenced_examples(prompt, "````") if "package.json" in b]
     assert len(examples) == 1
     changes = parse_multi_file_patch(examples[0])
@@ -532,7 +538,9 @@ def test_the_prompts_worked_example_parses_to_the_directives_it_shows():
 
 def test_the_guides_example_applies_as_written(proj):
     """The first example in the Getting Started section, run for real."""
-    guide = (Path(__file__).resolve().parent.parent / "doc" / "GETTING_STARTED.md").read_text()
+    guide = (Path(__file__).resolve().parent.parent / "doc" / "GETTING_STARTED.md").read_text(
+        encoding="utf-8"
+    )
     section = guide.split("### Structured Edits", 1)[1]
     example = _fenced_examples(section, "```")[0]
     (proj / "package.json").write_text(PACKAGE.replace('"build": "tsc"', '"build": "tsc",\n    "prepublish": "x"'))

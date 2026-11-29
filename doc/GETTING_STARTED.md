@@ -419,7 +419,8 @@ indentation, key order, comments, inline arrays, number spellings, line
 endings, the XML declaration, attribute quotes and namespace prefixes all stay
 byte-for-byte as they were. What is added is laid out like its neighbours:
 same indentation, same line endings, one line or several as the entry before
-it is.
+it is, and after a blank line where the entries before it are set apart by
+one. A deleted element takes such a blank line with it.
 
 The format is read from the file's content, not its name: a file that starts
 with `<` is XML, and one that starts like JSON is JSON. So `.babelrc`,
@@ -481,7 +482,10 @@ and a `DEL` of something already gone are reported as 🧠 Already Applied or
 ⏭️ Already Absent and change nothing. The exception is anything addressed by
 position: `! DEL .items[0]` removes a different item each time it runs, and
 `! SET //dep[version='1.0']/version = 2.0` cannot find its element once it has
-worked. Prefer a selector the edit does not change.
+worked. Prefer a selector the edit does not change. Likewise an `APPEND`
+whose element a later directive goes on to change is no longer "already
+there" the second time, and is added again: append the element as it should
+end up.
 
 Because `APPEND` skips a value that is already present, it cannot add a
 deliberate duplicate. Use a block for that.

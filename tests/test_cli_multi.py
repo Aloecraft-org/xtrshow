@@ -1,6 +1,5 @@
 # ./tests/test_cli_multi.py
 # License: Apache-2.0 (disclaimer at bottom of file)
-import os
 import sys
 import shutil
 from pathlib import Path
@@ -32,9 +31,11 @@ def test_multi_default_directory(tmp_path, monkeypatch):
     assert output_dir.exists()
     assert output_dir.is_dir()
 
-    # Check filename flattening (src/main.py -> src__main.py.xtr.md)
-    # Note: On Windows sep is \, on Linux /
-    expected_name = str(target_file).replace(os.sep, "__") + ".xtr.md"
+    # Check filename flattening (src/main.py -> src__main.py.xtr.md). The
+    # whole path is flattened, and a Windows drive loses its colon, which
+    # no file name there can hold: C:\src\main.py -> C__src__main.py.xtr.md
+    flat = str(target_file).replace(":", "").replace("\\", "__").replace("/", "__")
+    expected_name = flat + ".xtr.md"
     output_file = output_dir / expected_name
 
     assert output_file.exists()
