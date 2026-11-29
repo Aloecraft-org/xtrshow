@@ -35,8 +35,14 @@ xtsh = "xtrshow.cli:main"
 xtpa = "xtrshow.repatch:main"
 
 [project.optional-dependencies]
+# `! SET`, `! DEL` and `! APPEND` on YAML files. Everything else, those
+# directives on JSON and XML included, runs on the standard library alone.
+yaml = [
+    "ruamel.yaml>=0.16",
+]
 test = [
     "pytest",
+    "ruamel.yaml>=0.16",
 ]
 
 [tool.setuptools.packages.find]

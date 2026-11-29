@@ -47,7 +47,7 @@
 * **Line Hints:** Supports `<<<< START~END` syntax (e.g., `<<<< 50~55`) to help disambiguate identical code blocks found in multiple places.
 * **Tail Context (Lookahead):** Supports a secondary `====` block to verify the code *following* the insertion point, ensuring patches are applied in exactly the correct location.
 * **Whole-Word Renames:** `! REPLACE old => new` renames a name everywhere in a file. Literal and whole-word, so `count` never touches `discount`.
-* **Structured Edits for JSON and XML:** `! SET <path> = <value>`, `! DEL <path>` and `! APPEND <path> = <value>` name a value by its path (`.scripts.build`, `//dependency[artifactId='junit']/version`) instead of quoting text, so they do not care how the file is indented. Only the value's own span is rewritten: comments, key order, inline arrays, line endings, the XML declaration and namespace prefixes are untouched. Reads JSON with comments (`tsconfig.json`). Standard library only.
+* **Structured Edits for JSON, XML and YAML:** `! SET <path> = <value>`, `! DEL <path>` and `! APPEND <path> = <value>` name a value by its path (`.scripts.build`, `//dependency[artifactId='junit']/version`, `.jobs.test.steps[0].uses`) instead of quoting text, so they do not care how the file is indented. Only the value's own span is rewritten: comments, key order, inline arrays, quoting, anchors, line endings, the XML declaration and namespace prefixes are untouched. Reads JSON with comments (`tsconfig.json`) and YAML files of several documents. JSON and XML use the standard library only; YAML needs the `xtrshow[yaml]` extra.
 * **Idempotency Checks:** Detects if a patch has already been applied and skips it gracefully instead of breaking the file.
 
 ### ⚡ Full Lifecycle Management

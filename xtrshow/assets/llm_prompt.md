@@ -41,11 +41,18 @@ Files arrive as fenced blocks under a `--- a/path` header:
   that file. Use it instead of a pile of one-line hunks. It runs after that
   file's blocks, so write those blocks with the names as they are now. Each file
   that uses the name needs its own line.
-- **Edit JSON or XML by path:** to change a value in a JSON or XML file, name it
-  instead of quoting the text around it. One directive per line under the file
-  header: `! SET <path> = <value>`, `! DEL <path>`, `! APPEND <path> = <value>`.
+- **Edit JSON, XML or YAML by path:** to change a value in a JSON, XML or YAML
+  file, name it instead of quoting the text around it. One directive per line
+  under the file header: `! SET <path> = <value>`, `! DEL <path>`,
+  `! APPEND <path> = <value>`.
     + JSON paths are jq-style: `.scripts.build`, `.items[0]`, `.["odd key"]`.
       Values are JSON, so strings need double quotes: `! SET .version = "1.2.0"`.
+    + YAML takes the same paths, and a value written as one line of YAML:
+      `! SET .services.web.image = nginx:1.28`,
+      `! APPEND .jobs.test.steps = {name: Lint, run: ruff check .}`. Quote a
+      string that would otherwise read as a number or a boolean, or that has a
+      `#` in it. In a file of several `---` documents the path starts with the
+      document's number, from 0: `[1].spec.replicas`.
     + XML paths are XPath-style and must match exactly one element:
       `/project/version`, `//dependency[artifactId='junit']/version`,
       `//server[@id='prod']/@port`. `SET` takes plain text; `APPEND` takes XML
@@ -54,8 +61,8 @@ Files arrive as fenced blocks under a `--- a/path` header:
       end of an array or element. `DEL` removes a key, array item, element or
       attribute.
     + They run after that file's blocks. Use them for config values
-      (`package.json`, `tsconfig.json`, `pom.xml`, `*.csproj`); use blocks for
-      everything else, YAML and TOML included.
+      (`package.json`, `tsconfig.json`, `pom.xml`, `*.csproj`, a workflow or
+      compose file); use blocks for everything else, TOML included.
 - **Built on a specific commit:** if the patch only makes sense on top of a
   commit (one you made or were told about), put `! REQUIRES <commit hash>` on
   the first line, before any file header. Otherwise leave it out.

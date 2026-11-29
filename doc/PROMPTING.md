@@ -61,11 +61,18 @@ Tell the LLM **how** to format its output so `xtrpatch` can read it. Copy the bl
   that file. Use it instead of a pile of one-line hunks. It runs after that
   file's blocks, so write those blocks with the names as they are now. Each file
   that uses the name needs its own line.
-- **Edit JSON or XML by path:** to change a value in a JSON or XML file, name it
-  instead of quoting the text around it. One directive per line under the file
-  header: `! SET <path> = <value>`, `! DEL <path>`, `! APPEND <path> = <value>`.
+- **Edit JSON, XML or YAML by path:** to change a value in a JSON, XML or YAML
+  file, name it instead of quoting the text around it. One directive per line
+  under the file header: `! SET <path> = <value>`, `! DEL <path>`,
+  `! APPEND <path> = <value>`.
     + JSON paths are jq-style: `.scripts.build`, `.items[0]`, `.["odd key"]`.
       Values are JSON, so strings need double quotes: `! SET .version = "1.2.0"`.
+    + YAML takes the same paths, and a value written as one line of YAML:
+      `! SET .services.web.image = nginx:1.28`,
+      `! APPEND .jobs.test.steps = {name: Lint, run: ruff check .}`. Quote a
+      string that would otherwise read as a number or a boolean, or that has a
+      `#` in it. In a file of several `---` documents the path starts with the
+      document's number, from 0: `[1].spec.replicas`.
     + XML paths are XPath-style and must match exactly one element:
       `/project/version`, `//dependency[artifactId='junit']/version`,
       `//server[@id='prod']/@port`. `SET` takes plain text; `APPEND` takes XML
@@ -74,8 +81,8 @@ Tell the LLM **how** to format its output so `xtrpatch` can read it. Copy the bl
       end of an array or element. `DEL` removes a key, array item, element or
       attribute.
     + They run after that file's blocks. Use them for config values
-      (`package.json`, `tsconfig.json`, `pom.xml`, `*.csproj`); use blocks for
-      everything else, YAML and TOML included.
+      (`package.json`, `tsconfig.json`, `pom.xml`, `*.csproj`, a workflow or
+      compose file); use blocks for everything else, TOML included.
 - **Built on a specific commit:** if the patch only makes sense on top of a
   commit (one you made or were told about), put `! REQUIRES <commit hash>` on
   the first line, before any file header. Otherwise leave it out.
@@ -262,7 +269,7 @@ def help_me():
 Literal, case-sensitive and whole-word: `prefetch_all` and `fetch_all_v2` are
 left alone. It runs after the file's other blocks.
 
-### Edit JSON or XML by Path
+### Edit JSON, XML or YAML by Path
 ```text
 --- a/package.json
 @ Bump to 1.1.0 and add a lint script
@@ -274,11 +281,18 @@ left alone. It runs after the file's other blocks.
 --- a/pom.xml
 @ Move to JUnit 4.13.2
 ! SET //dependency[artifactId='junit']/version = 4.13.2
+
+--- a/.github/workflows/ci.yml
+@ Test on 3.13 too, and lint
+! APPEND .jobs.test.strategy.matrix.python-version = "3.13"
+! APPEND .jobs.test.steps = {name: Lint, run: ruff check .}
 ```
 
 Names the value instead of quoting it, so it does not depend on how the file
 is formatted, and changes nothing else in the file. JSON paths are jq-style
-and take JSON values; XML paths are XPath-style and take plain text. See
+and take JSON values; YAML takes the same paths and one line of YAML; XML
+paths are XPath-style and take plain text. YAML needs
+`pip install "xtrshow[yaml]"`. See
 [Getting Started](GETTING_STARTED.md#structured-edits--set--del--append).
 
 ### Require a Commit

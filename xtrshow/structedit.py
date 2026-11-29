@@ -14,11 +14,14 @@ These directives name a value by where it is in the document instead:
     ! APPEND .keywords = "cli"
 
 This module only decides which format a file is in and hands the directive
-to jsonedit or xmledit. Both splice the one span that changes and leave every
-other byte alone; neither reserializes the document.
+to jsonedit, xmledit or yamledit. Each splices the one span that changes and
+leaves every other byte alone; none reserializes the document.
 
-Standard library only, like the rest of xtrpatch. repatch.py imports this
-module when a patch first uses one of the directives and not before.
+JSON and XML are standard library only, like the rest of xtrpatch. YAML is
+the exception: nothing in the standard library reads it, so yamledit needs
+ruamel.yaml, which the `xtrshow[yaml]` extra installs. repatch.py imports
+this module when a patch first uses one of the directives and not before,
+and this module imports an editor only when a file of its format comes up.
 """
 import os
 
@@ -31,12 +34,15 @@ class EditError(ValueError):
 # they do not, yet. Named so the failure says so, instead of the file being
 # handed to the JSON reader and rejected as broken JSON.
 _NOT_YET = {
-    ".yaml": "YAML",
-    ".yml": "YAML",
     ".toml": "TOML",
     ".ini": "INI",
     ".cfg": "INI",
 }
+
+# YAML has no first byte to recognize it by: `name: x` could open a file in
+# any format. So it goes by name, plus the `---` that opens many YAML files.
+_YAML_EXTENSIONS = (".yaml", ".yml")
+_YAML_NAMES = (".clang-format", ".clang-tidy", ".yamllint")
 
 _BOM = b"\xef\xbb\xbf"
 # What a JSON document can open with, comments of the JSONC dialect included.
@@ -45,28 +51,37 @@ _JSON_OPENERS = b'{["-0123456789tfnNI/'
 
 def detect_format(filepath, data):
     """
-    "json" or "xml", from the file's first significant byte.
+    "json", "xml" or "yaml".
 
-    Content rather than extension: package.json, .babelrc, composer.lock,
-    pom.xml, *.csproj and *.svg are all one of the two, and no extension
-    table keeps up with that list.
+    JSON and XML go by the file's first significant byte rather than its
+    extension: package.json, .babelrc, composer.lock, pom.xml, *.csproj and
+    *.svg are all one of the two, and no extension table keeps up with that
+    list. YAML goes by the file's name.
     """
-    kind = _NOT_YET.get(os.path.splitext(filepath)[1].lower())
+    name = os.path.basename(filepath).lower()
+    extension = os.path.splitext(name)[1]
+    kind = _NOT_YET.get(extension)
     if kind:
         raise EditError(
             f"{kind} files are not supported yet; "
-            "SET, DEL and APPEND work on JSON and XML"
+            "SET, DEL and APPEND work on JSON, XML and YAML"
         )
     if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
         raise EditError("UTF-16 files are not supported")
+    if extension in _YAML_EXTENSIONS or name in _YAML_NAMES:
+        return "yaml"
     head = data[len(_BOM):] if data.startswith(_BOM) else data
-    head = head.lstrip()[:1]
-    if head == b"<":
+    head = head.lstrip()
+    if head[:1] == b"<":
         return "xml"
-    if head and head in _JSON_OPENERS:
+    if head[:3] == b"---" or head[:5] == b"%YAML":
+        return "yaml"
+    if head[:1] and head[:1] in _JSON_OPENERS:
         return "json"
     raise EditError(
-        "SET, DEL and APPEND work on JSON and XML, and this file is neither"
+        "SET, DEL and APPEND work on JSON, XML and YAML, and this file "
+        "does not look like any of them (a YAML file is known by its "
+        ".yaml or .yml name)"
     )
 
 
@@ -85,13 +100,16 @@ def edit(filepath, data, action, path, value=None):
 
         return xmledit.edit(data, action, path, value)
 
-    from xtrshow import jsonedit
+    if fmt == "yaml":
+        from xtrshow import yamledit as editor
+    else:
+        from xtrshow import jsonedit as editor
 
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as e:
         raise EditError(f"not valid UTF-8: {e}")
-    new = jsonedit.edit(text, action, path, value)
+    new = editor.edit(text, action, path, value)
     return None if new is None else new.encode("utf-8")
 
 

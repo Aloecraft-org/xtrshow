@@ -196,13 +196,14 @@ def _parse(text):
 # --- paths -----------------------------------------------------------------
 
 
-def parse_path(path):
+def parse_path(path, kind="JSON"):
     """
     `.a.b[0]["odd key"]` -> ["a", "b", 0, "odd key"], and `.` -> [].
 
     Keys are strings and array indexes are ints, so the two cannot be mixed
     up later. A leading `$` is accepted and ignored, for anyone who writes
-    JSONPath out of habit.
+    JSONPath out of habit. `kind` names the format in the error message:
+    yamledit reads its paths with this function too.
     """
     s = path.strip()
     if s.startswith("$"):
@@ -212,7 +213,7 @@ def parse_path(path):
 
     def bad(why):
         return EditError(
-            f"bad path `{path}`: {why} (JSON paths look like .name.items[0])"
+            f"bad path `{path}`: {why} ({kind} paths look like .name.items[0])"
         )
 
     def quoted(i):
@@ -266,7 +267,7 @@ def parse_path(path):
     return segments
 
 
-def _show(segments):
+def show_path(segments):
     """A path back in the form it is written, for messages."""
     out = ""
     for seg in segments:
@@ -311,7 +312,7 @@ def _walk(root, segments, text):
     """
     node, parent, member = root, None, None
     for found, seg in enumerate(segments):
-        child = _child(node, seg, _show(segments[:found]), text)
+        child = _child(node, seg, show_path(segments[:found]), text)
         if child is None:
             return node, parent, member, found
         node, parent, member = child.value, node, child
@@ -577,7 +578,7 @@ def edit(text, action, path, value=None):
     style = _Style(text, root, parser)
     node, parent, member, found = _walk(root, segments, text)
     exists = found == len(segments)
-    here = _show(segments)
+    here = show_path(segments)
 
     if action == "del":
         if not segments:
@@ -606,13 +607,13 @@ def edit(text, action, path, value=None):
             if isinstance(missing[0], int):
                 count = len(node.members)
                 raise EditError(
-                    f"{_show(segments[:found + 1])} is out of range: "
-                    f"{_show(segments[:found])} has {count} "
+                    f"{show_path(segments[:found + 1])} is out of range: "
+                    f"{show_path(segments[:found])} has {count} "
                     f"item{'' if count == 1 else 's'} (use ! APPEND to add one)"
                 )
             if any(isinstance(seg, int) for seg in missing[1:]):
                 raise EditError(
-                    f"{_show(segments[:found + 1])} does not exist, and the "
+                    f"{show_path(segments[:found + 1])} does not exist, and the "
                     "path below it cannot be created because it has an array index"
                 )
             if action == "append":

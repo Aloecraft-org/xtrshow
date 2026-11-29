@@ -10,6 +10,12 @@ pip install xtrshow
 
 Requires Python ≥ 3.8. Windows is supported (curses is bundled automatically).
 
+Editing YAML files by path ([`! SET`, `! DEL`, `! APPEND`](#structured-edits--set--del--append)) is the one feature that needs another package. Add it with:
+
+```bash
+pip install "xtrshow[yaml]"
+```
+
 ---
 
 ## 1. Extracting Code (`xtrshow`)
@@ -393,8 +399,8 @@ than being skipped. The file is backed up first, so `--revert` undoes it.
 
 ### Structured Edits (`! SET`, `! DEL`, `! APPEND`)
 
-In a JSON or XML file, a patch can name a value by where it is in the document
-instead of quoting the text around it:
+In a JSON, XML or YAML file, a patch can name a value by where it is in the
+document instead of quoting the text around it:
 
 ```text
 --- a/package.json
@@ -408,6 +414,11 @@ instead of quoting the text around it:
 @ Move to JUnit 4.13.2
 ! SET //dependency[artifactId='junit']/version = 4.13.2
 ! APPEND /project/dependencies = <dependency><groupId>org.mockito</groupId><artifactId>mockito-core</artifactId></dependency>
+
+--- a/.github/workflows/ci.yml
+@ Test on 3.13 too, and lint
+! APPEND .jobs.test.strategy.matrix.python-version = "3.13"
+! APPEND .jobs.test.steps = {name: Lint, run: ruff check .}
 ```
 
 A search/replace block breaks when the file is indented differently from what
@@ -416,20 +427,22 @@ the patch author pictured. These do not look at the formatting at all.
 **Nothing else in the file changes.** The file is not parsed and written back.
 xtrpatch finds the span of text the value occupies and rewrites that span, so
 indentation, key order, comments, inline arrays, number spellings, line
-endings, the XML declaration, attribute quotes and namespace prefixes all stay
-byte-for-byte as they were. What is added is laid out like its neighbours:
+endings, the XML declaration, attribute quotes, namespace prefixes, and YAML's
+quoting, anchors and block scalars all stay byte-for-byte as they were. What
+is added is laid out like its neighbours:
 same indentation, same line endings, one line or several as the entry before
 it is, and after a blank line where the entries before it are set apart by
 one. A deleted element takes such a blank line with it.
 
-The format is read from the file's content, not its name: a file that starts
-with `<` is XML, and one that starts like JSON is JSON. So `.babelrc`,
+JSON and XML are read from the file's content, not its name: a file that
+starts with `<` is XML, and one that starts like JSON is JSON. So `.babelrc`,
 `composer.lock`, `*.csproj` and `*.svg` all work. JSON with `//` and `/* */`
 comments and trailing commas (`tsconfig.json`, `.vscode/settings.json`) is
-read too. YAML and TOML are not supported yet and say so; use a block for
-those.
+read too. YAML has no first character to know it by, so it goes by name:
+`.yaml` and `.yml`, plus any file that opens with `---`. TOML is not
+supported yet and says so; use a block for it.
 
-| | JSON | XML |
+| | JSON and YAML | XML |
 | --- | --- | --- |
 | `! SET path = value` | Replaces the value, or adds the key at the end of its object. Missing objects on the way are created. | Replaces an element's text or an attribute's value. A missing element or attribute is created, and so are missing elements on the way. |
 | `! DEL path` | Removes a key or an array item. | Removes an element or an attribute. |
@@ -448,6 +461,43 @@ those.
 The value is JSON, on one line: `"text"`, `42`, `true`, `null`,
 `["a", "b"]`, `{"k": 1}`. **Strings need their double quotes**;
 `! SET .version = 1.2.0` is refused rather than guessed at.
+
+**YAML** takes the JSON paths. The value is one line of YAML, which a JSON
+value also is: `nginx:1.28`, `"1.28"`, `true`, `[main, dev]`,
+`{name: Lint, run: ruff check .}`.
+
+* **It needs one package.** Python's standard library has no YAML reader, so
+  this is the one format with a dependency: `pip install "xtrshow[yaml]"`,
+  which brings in `ruamel.yaml`. Without it a YAML directive fails with that
+  command in the message, and the rest of the patch is applied as usual.
+* **A value is written the way the patch writes it.** `= 1.10` is a number
+  and `= "1.10"` is a string, and whether `= yes` is a string depends on the
+  program that reads the file, so quote a string that could pass for
+  something else. A `#` starts a comment in YAML: `= #fff` is refused, and
+  `= "#fff"` is what was meant.
+* **Mappings and lists are laid out the way the file lays them out.**
+  `{name: Lint, run: ruff check .}` appended to a list of steps becomes a
+  `- name: Lint` entry down the page at the file's own indentation, with the
+  dashes where the file puts its dashes. A list the file writes as `[a, b]`
+  stays on one line, and so does whatever the file writes on one line under
+  the same key elsewhere.
+* **A key with nothing after it** (`volumes:`) counts as empty, so keys and
+  items can be added under it. So can `{}` and `[]`, which are opened up.
+* **A file of several documents** takes the document's number first, counted
+  from 0: `! SET [1].spec.replicas = 3`.
+* **Anchors, aliases and tags.** `SET` on a value that carries an anchor
+  (`&defaults`) keeps the anchor, so the aliases that point to it follow. A
+  path does not go through an alias (`*defaults`) or a key that arrives by a
+  merge (`<<`): change the value where it is defined, or `SET` the key
+  itself to override it. An edit that would remove an anchor still in use is
+  refused. A tag (`!Ref`) is part of the value, so write it in the new one.
+* **Comments.** A comment on the line of a value stays where it is. Comments
+  indented under a key belong to it: a new key goes below them, and `DEL`
+  takes them with the key. A comment above a deleted key is left.
+* **Very large files are slow.** Each directive reads the whole file twice,
+  once to find the value and once to check the result, and the YAML reader is
+  written in Python. A workflow or a compose file takes no time to speak of; a
+  lockfile of 28,000 lines takes about six seconds a directive.
 
 **XML paths** are a small subset of XPath:
 
@@ -495,7 +545,9 @@ They run after that file's search/replace blocks and before `! REPLACE`,
 one before. One that fails does not stop the others. The file is backed up
 first, so `--revert` undoes them, and every result is parsed again before it
 is written: if an edit would leave the file malformed, it is refused and the
-file is left alone.
+file is left alone. For YAML, where a line one column out is still a valid
+file that says something else, the whole result is compared with what the
+directive asked for before it is written.
 
 ### Requiring a Commit (`! REQUIRES`)
 
