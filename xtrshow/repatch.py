@@ -38,7 +38,7 @@ REPLACE_DIRECTIVE_RE = re.compile(r"^!\s*REPLACE\b(.*)$", re.IGNORECASE)
 REPLACE_ARGS_RE = re.compile(r"^\s+(\S.*?)\s+=>\s+(\S.*?)\s*$")
 
 # `! SET <path> = <value>`, `! DEL <path>`, `! APPEND <path> = <value>`: an
-# edit to a JSON or XML file that names a value by where it is in the
+# edit to a JSON, XML or YAML file that names a value by where it is in the
 # document instead of quoting the text around it. See structedit.py.
 STRUCT_DIRECTIVE_RE = re.compile(r"^!\s*(SET|DEL|APPEND)\b(.*)$", re.IGNORECASE)
 
@@ -786,8 +786,8 @@ _STRUCT_USAGE = {
 
 def _apply_struct_ops(filepath, ops, output_fn, items=None):
     """
-    Run `! SET` / `! DEL` / `! APPEND` directives against an existing JSON or
-    XML file, in order.
+    Run `! SET` / `! DEL` / `! APPEND` directives against an existing JSON,
+    XML or YAML file, in order.
 
     Each one stands alone: a directive that fails leaves the file as the ones
     before it left it, and the ones after it still run. One that asks for
@@ -795,7 +795,7 @@ def _apply_struct_ops(filepath, ops, output_fn, items=None):
     like. Returns True if any directive failed.
     """
     # Imported here so a patch without these directives never loads the
-    # JSON and XML readers. See structedit.py.
+    # JSON, XML and YAML readers. See structedit.py.
     from xtrshow import structedit
 
     outcomes = [

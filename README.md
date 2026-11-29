@@ -30,6 +30,8 @@ pip install xtrshow
 
 Installs two commands: `xtrshow` (the extractor) and `xtrpatch` (the patcher).
 
+It has no dependencies of its own. One feature is optional and has one: editing YAML files by path (`! SET`, `! DEL`, `! APPEND`) needs a YAML reader, which `pip install "xtrshow[yaml]"` adds.
+
 ## Quickstart: Extract → Prompt → Apply
 
 **1. Extract context.** Select files in the TUI; the formatted output goes to stdout:
@@ -86,7 +88,7 @@ LLMs are unreliable at producing valid unified diffs — line numbers drift, con
 * **Conflict detection:** overlapping hunks are caught pre-flight and skipped, never blindly stacked.
 * **Full lifecycle:** modify, insert, create files, delete sections, delete whole files (`! DELETE FILE`), replace a file wholesale (`! DELETE FILE` + a create block).
 * **Renames:** `! REPLACE old => new` renames a whole word everywhere in a file, instead of a pile of one-line hunks.
-* **Structured edits:** `! SET .version = "1.1.0"`, `! DEL` and `! APPEND` change a value in a JSON or XML file by its path (jq-style for JSON, XPath-style for XML) and leave the rest of the file byte-for-byte as it was. No dependencies.
+* **Structured edits:** `! SET .version = "1.1.0"`, `! DEL` and `! APPEND` change a value in a JSON, XML or YAML file by its path (jq-style for JSON and YAML, XPath-style for XML) and leave the rest of the file byte-for-byte as it was. JSON and XML need no dependencies; YAML needs `pip install "xtrshow[yaml]"`.
 * **Commit requirements:** a patch can start with `! REQUIRES <commit>`, and is refused until that commit is in your branch.
 * **Permissions and ownership:** `! CHMOD +x` / `! CHMOD 644` and `! CHOWN user:group` lines under a file header, applied after that file's hunks and restored by `--revert`. Adding setuid/setgid/sticky bits needs `--allow-special-modes`.
 * **Idempotent:** re-applying a patch detects already-applied hunks and skips them.

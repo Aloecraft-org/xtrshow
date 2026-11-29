@@ -3,13 +3,15 @@
 """
 `! SET`, `! DEL` and `! APPEND` against config files nobody wrote for a test.
 
-The files in tests/corpus/ are what npm, tsc, Maven, the .NET SDK and the
-Android toolchain produce (see the README there). Every case is a patch a
-model might send for such a file, checked four ways:
+The files in tests/corpus/ are what npm, tsc, Maven, the .NET SDK, the
+Android toolchain, pre-commit, pnpm, mkdocs and Ansible produce, plus one
+GitHub workflow (see the README there). Every case is a patch a model might
+send for such a file, checked four ways:
 
   * the result is exactly the file a person would have typed, given as the
     handful of text replacements that person would have made;
-  * an independent reader (json, ElementTree) still accepts it;
+  * a reader that is not the editor (json, ElementTree, ruamel.yaml's
+    loader) still accepts it;
   * the same patch a second time changes nothing;
   * `--revert` gives the original back, and so does a patch of the opposite
     directives, byte for byte.
@@ -24,6 +26,11 @@ import pytest
 
 from xtrshow.repatch import apply_changes, parse_multi_file_patch, revert_file
 
+try:
+    from ruamel.yaml import YAML
+except ImportError:  # The YAML cases need the `xtrshow[yaml]` extra.
+    YAML = None
+
 CORPUS = Path(__file__).parent / "corpus"
 
 # SHA-256 of each file as its tool produced it. A mismatch means the file was
@@ -34,6 +41,11 @@ FILES = {
     "pom.xml": "48d82d65a18d139fb71c4dbec3f84579b89ef0fdb2b38c1469c3025e20f07398",
     "ConsoleApp.csproj": "8d5bb1bf8634e3fab11f1f50d464ec6ce923222265ffb946f26faa9528008b2c",
     "AndroidManifest.xml": "a58de6c37ec30e569b426c60969abbdb8afe7727f01280a0a451c2d65f22a03a",
+    ".pre-commit-config.yaml": "8d958ac88a46c7465376a9d8b7dfc0a23565ab522249c31b25a95060ec1d887e",
+    "pnpm-lock.yaml": "a3855ca2c9bdd27c6838aa1d4e2ba77b3ef5a90ff120bce9d9398b4ffec78e5b",
+    "mkdocs.yml": "8d68d0d0c927853d57e4b30c8a753ab6adeceed6473752e4e95bb63f16cea726",
+    "main.yml": "51789f3d0447b6e16a66b7475dcfac7139fe2fa6648375692ca3038b16a8ac74",
+    "test.yml": "6112995f3ba1ecdb19be952eec495c9a5c01ce351e67d315ec450cfa7a42df71",
 }
 
 SYSTEM_JOB_SERVICE = "androidx.work.impl.background.systemjob.SystemJobService"
@@ -387,6 +399,269 @@ CASES = {
         ],
         None,
     ),
+    # pre-commit writes its dashes level with the key and four columns wide.
+    ".pre-commit-config.yaml: a second repository": (
+        ".pre-commit-config.yaml",
+        [
+            "! SET .repos[0].rev = v5.0.0",
+            "! APPEND .repos[0].hooks = {id: check-json}",
+            "! APPEND .repos = {repo: https://github.com/astral-sh/ruff-pre-commit,"
+            " rev: v0.8.0, hooks: [{id: ruff, args: [--fix]}, {id: ruff-format}]}",
+            "! SET .default_language_version.python = python3.12",
+        ],
+        [
+            ("    rev: v3.2.0\n", "    rev: v5.0.0\n"),
+            (
+                "    -   id: check-added-large-files\n",
+                "    -   id: check-added-large-files\n"
+                "    -   id: check-json\n"
+                "-   repo: https://github.com/astral-sh/ruff-pre-commit\n"
+                "    rev: v0.8.0\n"
+                "    hooks:\n"
+                "    -   id: ruff\n"
+                "        args:\n"
+                "        -   --fix\n"
+                "    -   id: ruff-format\n"
+                "default_language_version:\n"
+                "    python: python3.12\n",
+            ),
+        ],
+        [
+            "! DEL .default_language_version",
+            "! DEL .repos[1]",
+            "! DEL .repos[0].hooks[-1]",
+            "! SET .repos[0].rev = v3.2.0",
+        ],
+    ),
+    ".pre-commit-config.yaml: a hook removed": (
+        ".pre-commit-config.yaml",
+        ["! DEL .repos[0].hooks[1]"],
+        [("    -   id: end-of-file-fixer\n", "")],
+        None,
+    ),
+    # One line long. Everything added has to be laid out with no example.
+    "mkdocs.yml: a site": (
+        "mkdocs.yml",
+        [
+            "! SET .site_url = https://example.com/",
+            "! SET .theme.name = material",
+            "! APPEND .nav = {Home: index.md}",
+            "! APPEND .nav = {About: about.md}",
+            "! APPEND .plugins = search",
+        ],
+        [
+            (
+                "site_name: My Docs\n",
+                "site_name: My Docs\n"
+                "site_url: https://example.com/\n"
+                "theme:\n"
+                "  name: material\n"
+                "nav:\n"
+                "  - Home: index.md\n"
+                "  - About: about.md\n"
+                "plugins:\n"
+                "  - search\n",
+            ),
+        ],
+        ["! DEL .plugins", "! DEL .nav", "! DEL .theme", "! DEL .site_url"],
+    ),
+    # Ansible's role skeleton: more comment than data, and two `[]` whose
+    # comments say to remove the brackets when adding to the list.
+    "main.yml: a role filled in": (
+        "main.yml",
+        [
+            "! SET .galaxy_info.author = Jane Doe",
+            "! SET .galaxy_info.license = MIT",
+            '! SET .galaxy_info.min_ansible_version = "2.14"',
+            "! APPEND .galaxy_info.galaxy_tags = web",
+            "! APPEND .dependencies = {role: geerlingguy.nginx}",
+        ],
+        [
+            ("  author: your name\n", "  author: Jane Doe\n"),
+            (
+                "  license: license (GPL-2.0-or-later, MIT, etc)\n",
+                "  license: MIT\n",
+            ),
+            ("  min_ansible_version: 2.2\n", '  min_ansible_version: "2.14"\n'),
+            ("  galaxy_tags: []\n", "  galaxy_tags:\n    - web\n"),
+            ("dependencies: []\n", "dependencies:\n  - role: geerlingguy.nginx\n"),
+        ],
+        [
+            "! SET .dependencies = []",
+            "! DEL .galaxy_info.galaxy_tags[0]",
+            "! SET .galaxy_info.min_ansible_version = 2.2",
+            "! SET .galaxy_info.license = license (GPL-2.0-or-later, MIT, etc)",
+            "! SET .galaxy_info.author = your name",
+        ],
+    ),
+    # The new key goes below the comments that belong to the key above it.
+    "main.yml: a new key after a commented one": (
+        "main.yml",
+        ["! SET .galaxy_info.platforms = [{name: Ubuntu, versions: [jammy]}]"],
+        [
+            (
+                "    #       Maximum 20 tags per role.\n",
+                "    #       Maximum 20 tags per role.\n"
+                "\n"
+                "  platforms:\n"
+                "    - name: Ubuntu\n"
+                "      versions:\n"
+                "        - jammy\n",
+            ),
+        ],
+        ["! DEL .galaxy_info.platforms"],
+    ),
+    "main.yml: keys removed, one with its comments": (
+        "main.yml",
+        ["! DEL .galaxy_info.company", "! DEL .galaxy_info.galaxy_tags"],
+        [
+            ("  company: your company (optional)\n", ""),
+            (
+                "\n"
+                "  galaxy_tags: []\n"
+                "    # List tags for your role here, one per line. A tag is a keyword that describes\n"
+                "    # and categorizes the role. Users find roles by searching for tags. Be sure to\n"
+                "    # remove the '[]' above, if you add tags to this list.\n"
+                "    #\n"
+                "    # NOTE: A tag is limited to a single word comprised of alphanumeric characters.\n"
+                "    #       Maximum 20 tags per role.\n",
+                "",
+            ),
+        ],
+        None,
+    ),
+    # A lock file: quoted and unquoted scalars, `{...}` on one line under
+    # some keys and not others, entries set apart by blank lines.
+    "pnpm-lock.yaml: a dependency added": (
+        "pnpm-lock.yaml",
+        [
+            "! SET .settings.autoInstallPeers = false",
+            '! SET .importers["."].dependencies.kind-of = {specifier: ^6.0.3, version: 6.0.3}',
+            '! SET .packages["kind-of@6.0.3"] = {resolution: {integrity: sha512-abc==},'
+            " engines: {node: '>=0.10.0'}}",
+            '! SET .snapshots["kind-of@6.0.3"] = {}',
+            '! SET .snapshots["is-odd@3.0.1"].dependencies.kind-of = 6.0.3',
+        ],
+        [
+            ("  autoInstallPeers: true\n", "  autoInstallPeers: false\n"),
+            (
+                "        version: 3.0.1\n",
+                "        version: 3.0.1\n"
+                "      kind-of:\n"
+                "        specifier: ^6.0.3\n"
+                "        version: 6.0.3\n",
+            ),
+            (
+                "    deprecated: use String.prototype.padStart()\n",
+                "    deprecated: use String.prototype.padStart()\n"
+                "\n"
+                "  kind-of@6.0.3:\n"
+                "    resolution: {integrity: sha512-abc==}\n"
+                "    engines: {node: '>=0.10.0'}\n",
+            ),
+            (
+                "      is-number: 6.0.0\n",
+                "      is-number: 6.0.0\n      kind-of: 6.0.3\n",
+            ),
+            (
+                "  left-pad@1.3.0: {}\n",
+                "  left-pad@1.3.0: {}\n\n  kind-of@6.0.3: {}\n",
+            ),
+        ],
+        [
+            '! DEL .snapshots["is-odd@3.0.1"].dependencies.kind-of',
+            '! DEL .snapshots["kind-of@6.0.3"]',
+            '! DEL .packages["kind-of@6.0.3"]',
+            '! DEL .importers["."].dependencies.kind-of',
+            "! SET .settings.autoInstallPeers = true",
+        ],
+    ),
+    "pnpm-lock.yaml: a dependency removed": (
+        "pnpm-lock.yaml",
+        [
+            '! DEL .importers["."].devDependencies',
+            '! DEL .packages["left-pad@1.3.0"]',
+            '! DEL .snapshots["left-pad@1.3.0"]',
+        ],
+        [
+            (
+                "    devDependencies:\n"
+                "      left-pad:\n"
+                "        specifier: ^1.3.0\n"
+                "        version: 1.3.0\n",
+                "",
+            ),
+            (
+                "\n"
+                "  left-pad@1.3.0:\n"
+                "    resolution: {integrity: sha512-XI5MPzVNApjAyhQzphX8BkmKsKUxD4LdyK24iZeQGinBN9yTQT3bFlCBy/aVx2HrNcqQGsdot8ghrjyrvMCoEA==}\n"
+                "    deprecated: use String.prototype.padStart()\n",
+                "",
+            ),
+            ("\n  left-pad@1.3.0: {}\n", ""),
+        ],
+        None,
+    ),
+    # A GitHub workflow written by hand: comments, steps set apart by blank
+    # lines in one job and not in the other, a list on one line, `run: |`.
+    "test.yml: a new Python and a lint step": (
+        "test.yml",
+        [
+            '! APPEND .jobs.test.strategy.matrix.python-version = "3.13"',
+            "! SET .jobs.test.strategy.fail-fast = false",
+            "! SET .jobs.test.steps[0].uses = actions/checkout@v5",
+            "! APPEND .jobs.test.steps = {name: Lint, run: ruff check .}",
+            "! SET .permissions.pull-requests = write",
+        ],
+        [
+            (
+                '"3.11", "3.12"]\n\n    steps:\n      - uses: actions/checkout@v4\n',
+                '"3.11", "3.12"]\n\n    steps:\n      - uses: actions/checkout@v5\n',
+            ),
+            (
+                '        python-version: ["3.9", "3.10", "3.11", "3.12"]\n',
+                '        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]\n'
+                "      fail-fast: false\n",
+            ),
+            (
+                "        run: pytest tests/\n\n  # Windows is a supported platform",
+                "        run: pytest tests/\n"
+                "\n"
+                "      - name: Lint\n"
+                "        run: ruff check .\n"
+                "\n"
+                "  # Windows is a supported platform",
+            ),
+            (
+                "permissions:\n  contents: read\n",
+                "permissions:\n  contents: read\n  pull-requests: write\n",
+            ),
+        ],
+        [
+            "! DEL .permissions.pull-requests",
+            "! DEL .jobs.test.steps[-1]",
+            "! SET .jobs.test.steps[0].uses = actions/checkout@v4",
+            "! DEL .jobs.test.strategy.fail-fast",
+            "! DEL .jobs.test.strategy.matrix.python-version[-1]",
+        ],
+    ),
+    "test.yml: a script cut to one line, and a key removed": (
+        "test.yml",
+        [
+            '! SET .jobs.test.steps[2].run = pip install -e ".[test]"',
+            "! DEL .jobs.test-windows.strategy.fail-fast",
+        ],
+        [
+            (
+                "        run: |\n"
+                "          python -m pip install --upgrade pip\n"
+                "          pip install -e .[test]\n",
+                '        run: pip install -e ".[test]"\n',
+            ),
+            ("      fail-fast: false\n", ""),
+        ],
+        None,
+    ),
 }
 
 ROUND_TRIPS = [name for name, case in CASES.items() if case[3] is not None]
@@ -453,10 +728,16 @@ def without_comments(text):
     return plain
 
 
+def is_yaml(name):
+    return name.endswith((".yaml", ".yml"))
+
+
 def read_independently(name, raw):
     """Parse with something other than the editor; raises if it cannot."""
     if name.endswith(".json"):
         return json.loads(without_comments(raw.decode("utf-8")))
+    if is_yaml(name):
+        return list(YAML(typ="safe", pure=True).load_all(raw.decode("utf-8")))
     return ET.fromstring(raw)
 
 
@@ -467,6 +748,8 @@ def work(tmp_path, monkeypatch):
     monkeypatch.chdir(d)
 
     def place(name):
+        if is_yaml(name) and YAML is None:
+            pytest.skip('needs pip install "xtrshow[yaml]"')
         shutil.copyfile(CORPUS / (name + ".sample"), d / name)
         return d / name
 
@@ -480,6 +763,8 @@ def test_the_corpus_is_as_its_tools_wrote_it(name):
 
 @pytest.mark.parametrize("name", sorted(FILES))
 def test_the_independent_reader_accepts_the_untouched_file(name):
+    if is_yaml(name) and YAML is None:
+        pytest.skip('needs pip install "xtrshow[yaml]"')
     read_independently(name, original(name))
 
 

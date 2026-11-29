@@ -1,6 +1,6 @@
 # ./tests/test_struct_directives.py
 # License: Apache-2.0 (disclaimer at bottom of file)
-"""`! SET`, `! DEL` and `! APPEND`: structured edits to JSON and XML files."""
+"""`! SET`, `! DEL` and `! APPEND`: structured edits to JSON, XML and YAML files."""
 import os
 import stat
 import sys
@@ -394,15 +394,34 @@ def test_format_comes_from_the_content(name, data, fmt):
 
 
 @pytest.mark.parametrize(
+    "name, data",
+    [
+        ("config.yaml", b"a: 1\n"),
+        ("config.YML", b"a: 1\n"),
+        (".github/workflows/ci.yml", b"name: CI\n"),
+        # No first byte gives YAML away: these would pass for JSON by theirs.
+        ("list.yaml", b"- 1\n- 2\n"),
+        ("flow.yaml", b'{"a": 1}\n'),
+        ("null.yml", b"null\n"),
+        (".clang-format", b"BasedOnStyle: LLVM\n"),
+        # A name that says nothing, and the `---` that opens many YAML files.
+        ("manifest", b"---\nkind: Pod\n"),
+        ("Chart.lock", b"\xef\xbb\xbf%YAML 1.2\n---\na: 1\n"),
+    ],
+)
+def test_yaml_goes_by_the_name_or_the_opening_marker(name, data):
+    assert detect_format(name, data) == "yaml"
+
+
+@pytest.mark.parametrize(
     "name, data, says",
     [
-        ("config.yaml", b"a: 1\n", "YAML files are not supported yet"),
-        ("config.YML", b"a: 1\n", "YAML files are not supported yet"),
         ("pyproject.toml", b"[a]\n", "TOML files are not supported yet"),
         ("setup.cfg", b"[a]\n", "INI files are not supported yet"),
-        ("main.py", b"import os\n", "this file is neither"),
-        ("empty.json", b"", "this file is neither"),
+        ("main.py", b"import os\n", "does not look like any of them"),
+        ("empty.json", b"", "does not look like any of them"),
         ("wide.xml", "<a/>".encode("utf-16"), "UTF-16 files are not supported"),
+        ("wide.yaml", "a: 1".encode("utf-16"), "UTF-16 files are not supported"),
     ],
 )
 def test_other_formats_are_named_in_the_refusal(name, data, says):
@@ -412,11 +431,110 @@ def test_other_formats_are_named_in_the_refusal(name, data, says):
 
 
 def test_unsupported_format_fails_the_directive_only(proj, capsys):
-    (proj / "c.yaml").write_text("a: 1\n")
-    results = apply("--- a/c.yaml\n! SET .a = 2\n! REPLACE a => b\n")
+    (proj / "c.toml").write_text("a = 1\n")
+    results = apply("--- a/c.toml\n! SET .a = 2\n! REPLACE a => b\n")
     assert statuses(results) == ["FAILED", "APPLIED"]
-    assert "YAML files are not supported yet" in capsys.readouterr().out
-    assert (proj / "c.yaml").read_text() == "b: 1\n"
+    assert "TOML files are not supported yet" in capsys.readouterr().out
+    assert (proj / "c.toml").read_text() == "b = 1\n"
+
+
+# --- YAML, which needs a package ------------------------------------------
+
+COMPOSE = """\
+services:
+  web:
+    image: nginx:1.27   # pinned
+    ports:
+      - "80:80"
+"""
+
+
+def test_ci_has_the_yaml_package():
+    """
+    The YAML tests skip where ruamel.yaml is missing, so that the suite still
+    runs for someone who installed without the extra. On CI that would hide
+    a whole format going untested, so there a missing package is a failure.
+    """
+    if os.environ.get("CI"):
+        import ruamel.yaml  # noqa: F401
+
+
+def test_yaml_directives_through_a_patch(proj, capsys):
+    pytest.importorskip("ruamel.yaml")
+    target = proj / "compose.yaml"
+    target.write_bytes(COMPOSE.replace("\n", "\r\n").encode("utf-8"))
+    patch = (
+        "--- a/compose.yaml\n"
+        "! SET .services.web.image = nginx:1.28\n"
+        '! APPEND .services.web.ports = "443:443"\n'
+        "! SET .services.db = {image: postgres:17, restart: always}\n"
+        "! DEL .services.web.missing\n"
+    )
+    assert statuses(apply(patch)) == ["APPLIED", "APPLIED", "APPLIED", "SKIPPED"]
+    assert target.read_bytes().decode("utf-8") == (
+        "services:\r\n"
+        "  web:\r\n"
+        "    image: nginx:1.28   # pinned\r\n"
+        "    ports:\r\n"
+        '      - "80:80"\r\n'
+        '      - "443:443"\r\n'
+        "  db:\r\n"
+        "    image: postgres:17\r\n"
+        "    restart: always\r\n"
+    )
+    out = capsys.readouterr().out
+    assert "[Already Absent]" in out
+
+    # A revert undoes the lot, and the same patch twice finds nothing to do.
+    assert revert_file("compose.yaml")
+    assert target.read_bytes() == COMPOSE.replace("\n", "\r\n").encode("utf-8")
+    assert statuses(apply(patch)) == ["APPLIED", "APPLIED", "APPLIED", "SKIPPED"]
+    assert statuses(apply(patch)) == ["SKIPPED"] * 4
+
+
+def test_a_yaml_directive_that_cannot_apply_leaves_the_others(proj, capsys):
+    pytest.importorskip("ruamel.yaml")
+    (proj / "c.yml").write_text("a: 1\nb: [x]\n", encoding="utf-8")
+    results = apply("--- a/c.yml\n! SET .a.deeper = 2\n! APPEND .b = y\n")
+    assert statuses(results) == ["FAILED", "APPLIED"]
+    assert ".a is 1, not a mapping" in capsys.readouterr().out
+    assert (proj / "c.yml").read_text(encoding="utf-8") == "a: 1\nb: [x, y]\n"
+
+
+def test_without_the_yaml_package_the_directive_says_what_to_install(
+    proj, capsys, monkeypatch
+):
+    """Nothing else in a patch depends on the package: only this directive fails."""
+    monkeypatch.setitem(sys.modules, "ruamel.yaml", None)
+    (proj / "c.yaml").write_text("a: 1\n", encoding="utf-8")
+    results = apply(
+        "--- a/c.yaml\n! SET .a = 2\n"
+        '--- a/package.json\n! SET .version = "1.0.1"\n'
+    )
+    assert statuses(results) == ["FAILED", "APPLIED"]
+    assert 'pip install "xtrshow[yaml]"' in capsys.readouterr().out
+    assert (proj / "c.yaml").read_text(encoding="utf-8") == "a: 1\n"
+
+
+def test_yaml_is_not_loaded_for_a_json_patch(proj):
+    """The optional package costs nothing in a patch that has no YAML in it."""
+    code = (
+        "import sys\n"
+        "from xtrshow.repatch import apply_changes, parse_multi_file_patch\n"
+        "apply_changes(parse_multi_file_patch("
+        "'--- a/package.json\\n! SET .version = \"2.0.0\"\\n'))\n"
+        "assert 'xtrshow.jsonedit' in sys.modules\n"
+        "assert 'xtrshow.yamledit' not in sys.modules\n"
+        "assert 'ruamel.yaml' not in sys.modules\n"
+    )
+    import subprocess
+
+    done = subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", code],
+        capture_output=True, text=True, encoding="utf-8",
+        env={**os.environ, "PYTHONPATH": str(Path(repatch.__file__).parent.parent)},
+    )
+    assert done.returncode == 0, done.stderr
 
 
 def test_json_that_is_not_utf8_is_refused():
@@ -536,6 +654,23 @@ def test_the_prompts_worked_example_parses_to_the_directives_it_shows():
     assert changes["package.json"][0]["annotation"] == "Bump to 1.1.0 and add a lint script"
 
 
+WORKFLOW = """\
+name: CI
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run tests
+        run: pytest tests/
+"""
+
+
 def test_the_guides_example_applies_as_written(proj):
     """The first example in the Getting Started section, run for real."""
     guide = (Path(__file__).resolve().parent.parent / "doc" / "GETTING_STARTED.md").read_text(
@@ -547,12 +682,26 @@ def test_the_guides_example_applies_as_written(proj):
     (proj / "pom.xml").write_text(
         POM.replace("<artifactId>junit</artifactId>", "<groupId>junit</groupId>\n      <artifactId>junit</artifactId>")
     )
+    workflow = proj / ".github" / "workflows" / "ci.yml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text(WORKFLOW)
+    try:
+        import ruamel.yaml  # noqa: F401
+    except ImportError:
+        # The YAML part needs the optional package; the rest never does.
+        yaml_part = ["FAILED"] * 2
+    else:
+        yaml_part = ["APPLIED"] * 2
     results = apply(example)
-    assert statuses(results) == ["APPLIED"] * 6
+    assert statuses(results) == ["APPLIED"] * 6 + yaml_part
     package = (proj / "package.json").read_text()
     assert '"lint": "eslint ."' in package and "prepublish" not in package
     pom = (proj / "pom.xml").read_text()
     assert "<version>4.13.2</version>" in pom and "<artifactId>mockito-core</artifactId>" in pom
+    if yaml_part == ["APPLIED"] * 2:
+        assert workflow.read_text() == WORKFLOW.replace(
+            '"3.12"]', '"3.12", "3.13"]'
+        ) + "      - name: Lint\n        run: ruff check .\n"
 
 
 # Copyright Michael Godfrey 2026 | aloecraft.org <michael@aloecraft.org>
