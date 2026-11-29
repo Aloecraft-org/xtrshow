@@ -1245,7 +1245,10 @@ def revert_file(target_file):
         # one, and git, where it has only the size and a whole-second
         # timestamp to go by (Windows), can take the file for unchanged, so
         # a `--revert -gc` committed nothing.
-        os.utime(target, None)
+        try:
+            os.utime(target, None)
+        except OSError:
+            pass  # The contents are back, which is what was asked for.
         _restore_attrs(latest_backup, target)
         print("  ✓ File restored successfully.")
 
