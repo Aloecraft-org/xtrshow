@@ -233,6 +233,38 @@ def test_a_patch_file_may_start_with_a_byte_order_mark(proj, monkeypatch, capsys
     assert b"b = 20" in (proj / "f.py").read_bytes()
 
 
+def _patch_as(proj, monkeypatch, capsys, raw):
+    """Run xtrpatch on a patch file with these bytes; return what it printed."""
+    (proj / "f.py").write_bytes(b"a = 1\nb = 2\nc = 3\n")
+    (proj / "p.patch").write_bytes(raw)
+    monkeypatch.setattr(sys, "argv", ["xtrpatch", "p.patch"])
+    with pytest.raises(SystemExit) as done:
+        repatch.main()
+    out = capsys.readouterr().out
+    assert done.value.code == 0, out
+    assert (proj / "f.py").read_bytes() == b"a = 1\nb = 20\nc = 3\n"
+    return out
+
+
+COMMENTED = "--- a/f.py\n@ Größe ändern\n<<<<\nb = 2\n====\nb = 20\n>>>>\n"
+
+
+def test_a_patch_file_saved_as_utf16_is_read(proj, monkeypatch, capsys):
+    """What `>` and Out-File produce in Windows PowerShell 5."""
+    raw = COMMENTED.replace("\n", "\r\n").encode("utf-16")
+    assert raw.startswith((b"\xff\xfe", b"\xfe\xff"))
+    assert "Größe ändern" in _patch_as(proj, monkeypatch, capsys, raw)
+
+
+def test_a_patch_file_in_some_other_encoding_still_applies(proj, monkeypatch, capsys):
+    """
+    Saved in an ANSI code page. Where that is the locale's own encoding the
+    comment reads correctly, as it did before; elsewhere its two letters are
+    lost. Either way the block applies, and nothing stops with a traceback.
+    """
+    _patch_as(proj, monkeypatch, capsys, COMMENTED.encode("cp1252"))
+
+
 # --- paths ----------------------------------------------------------------
 
 

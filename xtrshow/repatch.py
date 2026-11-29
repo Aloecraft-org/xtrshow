@@ -6,6 +6,7 @@ import sys
 import re
 import argparse
 import json
+import locale
 import os
 import shutil
 import stat
@@ -258,6 +259,30 @@ def find_match(file_lines, search_lines, start_hint=None):
         return min(candidates, key=lambda x: abs((x[0] + 1) - start_hint))
     print(f"Error: Ambiguous match. Found {len(candidates)} instances of block.")
     return None
+
+
+def read_patch_text(path):
+    """
+    The text of a patch file, however the tool that saved it encoded it.
+
+    A patch is UTF-8. On Windows it has often been through something with
+    other ideas first: Notepad puts a byte-order mark in front, PowerShell
+    5's `>` and Out-File write UTF-16, and older editors save in the ANSI
+    code page. The first two announce themselves and are read as what they
+    are. Anything else that is not UTF-8 is read in the locale's encoding,
+    as every patch was before this function existed, and never refused: a
+    stray byte in a comment should not stop the blocks around it.
+    """
+    with open(path, "rb") as f:
+        raw = f.read()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = raw.decode("utf-16", errors="replace")
+    else:
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode(locale.getpreferredencoding(False), errors="replace")
+    return text.replace("\r\n", "\n")
 
 
 def _strip_diff_prefix(raw_path):
@@ -1126,7 +1151,7 @@ def save_error_report(target_filepath, version_index, log_content):
         report.append(f"Content of {patch_path.name}:")
         report.append("'''''")
         if patch_path.exists():
-            report.append(patch_path.read_text(encoding="utf-8-sig"))
+            report.append(read_patch_text(patch_path))
         else:
             report.append("(File not found)")
         report.append("'''''\n")
@@ -1158,7 +1183,7 @@ def _reverted_labels(backup_dir, filename, version, target):
     archive = backup_dir / (filename + suffix)
     try:
         changes = parse_multi_file_patch(
-            archive.read_text(encoding="utf-8-sig"), default_target=str(target)
+            read_patch_text(archive), default_target=str(target)
         )
     except (OSError, UnicodeDecodeError):
         return []
@@ -1713,18 +1738,12 @@ def _revert_targets(candidate):
     the candidate is a patch file, otherwise the candidate itself.
     """
     if os.path.exists(candidate) and os.path.isfile(candidate):
-        with open(candidate, "r", encoding="utf-8-sig") as f:
-            try:
-                content = f.read()
-                if "--- a/" in content or "File: " in content:
-                    changes = parse_multi_file_patch(content)
-                    if changes:
-                        print(
-                            f"Found {len(changes)} target(s) in patch file to revert."
-                        )
-                        return list(changes.keys())
-            except UnicodeDecodeError:
-                pass
+        content = read_patch_text(candidate)
+        if "--- a/" in content or "File: " in content:
+            changes = parse_multi_file_patch(content)
+            if changes:
+                print(f"Found {len(changes)} target(s) in patch file to revert.")
+                return list(changes.keys())
     return [candidate]
 
 
@@ -1882,8 +1901,7 @@ def main():
         print(f"Error: File '{patch_path}' not found.")
         sys.exit(1)
 
-    with open(patch_path, "r", encoding="utf-8-sig") as f:
-        content = f.read()
+    content = read_patch_text(patch_path)
 
     changes = parse_multi_file_patch(content, default_target=target_override)
 

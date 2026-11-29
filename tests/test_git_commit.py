@@ -169,7 +169,7 @@ def run(monkeypatch, capsys):
 
 
 def write_patch(text, name="p.patch"):
-    Path(name).write_text(text)
+    Path(name).write_text(text, encoding="utf-8")
     return name
 
 
