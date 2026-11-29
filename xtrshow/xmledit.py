@@ -51,6 +51,7 @@ _REST_OF_LINE_RE = re.compile(rb"[ \t]*\r?\n")
 # element, so a new sibling goes on the line after it.
 _TRAILING_COMMENT_RE = re.compile(rb"[ \t]*<!--(?:(?!-->)[^\n])*-->[ \t]*(?=\r?\n)")
 _BETWEEN_TAGS_RE = re.compile(r">\s+<")
+_BLANK_LINE_RE = re.compile(rb"\n[ \t\r]*\n")
 
 
 class _Attr:
@@ -568,6 +569,15 @@ def _append(raw, parent, src, wrapper, style, skip_existing):
                 style.nl + indent + transcode(_render(src, el, indent, style))
                 for el in elements
             )
+            # A parent that sets its children apart with blank lines (a
+            # .csproj, the sections of a pom.xml) gets one before the new
+            # child as well. The last child shows which kind this is.
+            if len(parent.children) > 1:
+                before = parent.children[-2].end
+            else:
+                before = parent.tag_end
+            if _BLANK_LINE_RE.search(raw, before, last.start):
+                new = style.nl + new
             return [(at, at, new)]
         at = parent.content_end
         return [(at, at, b"".join(transcode(src[el.start:el.end]) for el in elements))]
@@ -600,8 +610,38 @@ def _delete_element(raw, el):
         comment = _TRAILING_COMMENT_RE.match(raw, el.end)
         rest = _REST_OF_LINE_RE.match(raw, comment.end() if comment else el.end)
         if rest:
-            return [(_line_start(raw, el.start), rest.end(), b"")]
+            start, end = _line_start(raw, el.start), rest.end()
+            return [(*_with_spare_blank_line(raw, el, start, end), b"")]
     return [(el.start, el.end, b"")]
+
+
+def _with_spare_blank_line(raw, el, start, end):
+    """
+    Widen the lines [start, end) of an element being deleted by one blank
+    line, when a blank line next to it only set it apart from a neighbour.
+
+    Without this, deleting one section of a file that separates its sections
+    with blank lines leaves two blank lines where it was, and deleting the
+    last one leaves a blank line dangling before the end tag.
+    """
+    parent = el.parent
+    above = _line_start(raw, start - 1) if start else start
+    below = raw.find(b"\n", end) + 1
+    blank_above = above < start and raw[above:start].strip() == b""
+    blank_below = end < below and raw[end:below].strip() == b""
+    if parent is None or parent.parent is None:
+        # The root element: what is around it is the prolog, not a parent.
+        opens = closes = False
+    else:
+        # Nothing but the line break between this element and its parent's
+        # start tag, or nothing but indentation before the end tag.
+        opens = raw[parent.tag_end:start].strip() == b""
+        closes = raw[end:parent.content_end].strip() == b""
+    if blank_above and (blank_below or closes):
+        return above, end
+    if blank_below and opens:
+        return start, below
+    return start, end
 
 
 def _in_order(holder):

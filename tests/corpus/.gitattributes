@@ -1,0 +1,4 @@
+# These files are test data and their bytes are the test: one has CRLF line
+# endings and a byte-order mark, the rest have LF. Git must hand them out
+# exactly as committed on every platform, whatever core.autocrlf says.
+*.sample -text

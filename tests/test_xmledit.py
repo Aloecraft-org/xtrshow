@@ -586,6 +586,87 @@ def test_append_goes_before_trailing_text():
     assert edit(doc, "append", "/a", "<c/>") == "<a>\n  <b/>\n  <c/>\n  tail\n</a>\n"
 
 
+# --- children set apart by blank lines -------------------------------------
+
+# A .csproj: every section between blank lines, the end tag included.
+SPACED = "<p>\n\n  <a>1</a>\n\n  <b>2</b>\n\n</p>\n"
+# A pom.xml: a blank line between sections and none before the end tag.
+STACKED = "<p>\n  <a>1</a>\n\n  <b>2</b>\n</p>\n"
+# The .csproj a template starts as: one section, CRLF.
+ALONE = "<p>\r\n\r\n  <a>1</a>\r\n\r\n</p>\r\n"
+
+
+def test_append_puts_a_blank_line_before_a_new_section():
+    assert edit(SPACED, "append", "/p", "<c>3</c>") == SPACED.replace(
+        "  <b>2</b>\n", "  <b>2</b>\n\n  <c>3</c>\n"
+    )
+    assert edit(STACKED, "append", "/p", "<c>3</c>") == STACKED.replace(
+        "  <b>2</b>\n", "  <b>2</b>\n\n  <c>3</c>\n"
+    )
+
+
+def test_append_after_an_only_child_goes_by_the_gap_above_it():
+    assert edit(ALONE, "append", "/p", "<b><c/></b>") == ALONE.replace(
+        "  <a>1</a>\r\n", "  <a>1</a>\r\n\r\n  <b>\r\n    <c/>\r\n  </b>\r\n"
+    )
+
+
+def test_append_adds_no_blank_line_between_children_that_have_none():
+    """The last two children decide, not the first: these two are together."""
+    doc = "<p>\n\n  <a>1</a>\n\n  <b>2</b>\n  <c>3</c>\n</p>\n"
+    assert edit(doc, "append", "/p", "<d/>") == doc.replace("</c>\n", "</c>\n  <d/>\n")
+
+
+def test_a_comment_above_the_last_child_does_not_hide_the_blank_line():
+    doc = "<p>\n  <a/>\n\n  <!-- about b -->\n  <b/>\n</p>\n"
+    assert edit(doc, "append", "/p", "<c/>") == doc.replace("<b/>\n", "<b/>\n\n  <c/>\n")
+
+
+def test_several_elements_appended_together_stay_together():
+    assert edit(STACKED, "append", "/p", "<c/><d/>") == STACKED.replace(
+        "  <b>2</b>\n", "  <b>2</b>\n\n  <c/>\n  <d/>\n"
+    )
+
+
+def test_set_creates_a_section_with_its_blank_line():
+    assert edit(STACKED, "set", "/p/c", "3") == STACKED.replace(
+        "  <b>2</b>\n", "  <b>2</b>\n\n  <c>3</c>\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "doc, path, expected",
+    [
+        # Between two blank lines: one of them goes.
+        (SPACED, "/p/a", "<p>\n\n  <b>2</b>\n\n</p>\n"),
+        (SPACED, "/p/b", "<p>\n\n  <a>1</a>\n\n</p>\n"),
+        (ALONE, "/p/a", "<p>\r\n\r\n</p>\r\n"),
+        # A blank line that only set it apart from the one neighbour it had.
+        (STACKED, "/p/b", "<p>\n  <a>1</a>\n</p>\n"),
+        (STACKED, "/p/a", "<p>\n  <b>2</b>\n</p>\n"),
+        # A blank line that still separates what is left stays.
+        ("<p>\n  <a/>\n\n  <b/>\n  <c/>\n</p>\n", "/p/b", "<p>\n  <a/>\n\n  <c/>\n</p>\n"),
+        ("<p>\n  <a/>\n  <b/>\n\n  <c/>\n</p>\n", "/p/b", "<p>\n  <a/>\n\n  <c/>\n</p>\n"),
+        # And where there are none, nothing but the element goes.
+        ("<p>\n  <a/>\n  <b/>\n</p>\n", "/p/a", "<p>\n  <b/>\n</p>\n"),
+    ],
+)
+def test_del_takes_a_blank_line_that_would_be_left_over(doc, path, expected):
+    assert edit(doc, "del", path) == expected
+
+
+def test_del_inside_the_root_leaves_the_blank_lines_of_the_prolog():
+    doc = '<?xml version="1.0"?>\n\n<p>\n\n  <a/>\n\n</p>\n'
+    assert edit(doc, "del", "/p/a") == '<?xml version="1.0"?>\n\n<p>\n\n</p>\n'
+
+
+@pytest.mark.parametrize("doc", [SPACED, STACKED, ALONE], ids=["spaced", "stacked", "alone"])
+def test_append_then_del_is_the_file_you_started_with(doc):
+    added = edit(doc, "append", "/p", "<new><x>1</x></new>")
+    assert added != doc
+    assert edit(added, "del", "/p/new") == doc
+
+
 # --- every edit, checked against a model ----------------------------------
 
 
