@@ -2,7 +2,9 @@
 # License: Apache-2.0 (disclaimer at bottom of file)
 """xtrshow - Interactive file tree selector for LLM workflows"""
 
+import os
 import shutil
+import sys
 from importlib.metadata import version as _pkg_version, PackageNotFoundError
 from pathlib import Path
 
@@ -43,6 +45,44 @@ def get_version():
 __version__ = get_version()
 
 
+def use_utf8_output():
+    """
+    Make stdout and stderr UTF-8 on Windows when they are not a console.
+
+    A Windows console is already Unicode. A pipe or a file is not: it gets
+    the ANSI code page (cp1252 for most people), which has no emoji and no
+    box-drawing, so `xtrpatch p.patch > log.txt` stopped with a
+    UnicodeEncodeError at its first status line. Both tools call this on the
+    way in. Everywhere else the encoding comes from the locale, which is the
+    user's to choose, so it is left alone.
+    """
+    if os.name != "nt":
+        return
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if not stream.isatty():
+                stream.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError, OSError):
+            # Replaced by something that is not a text file: a test's
+            # capture, a host that embeds the tool.
+            pass
+
+
+def absolute(path):
+    """
+    `Path(path).resolve()`, and absolute even when the file is not there.
+
+    On Windows, before Python 3.10, resolve() hands a relative path back
+    unchanged when nothing exists at it. A backup is filed under the
+    target's resolved path, so a file a patch had deleted was looked for in
+    the wrong place and --revert reported that it had no backups.
+    """
+    resolved = Path(path).resolve()
+    if resolved.is_absolute():
+        return resolved
+    return Path(os.path.abspath(resolved))
+
+
 def xtr_root(base=None):
     """Root of the project-local state directory.
 
@@ -55,6 +95,11 @@ def xtr_root(base=None):
 def backup_root(base=None):
     """Where xtrpatch keeps backups, patch archives, logs and checksums."""
     return xtr_root(base) / "backup"
+
+
+def history_path(base=None):
+    """xtrpatch's append-only log of what each apply and revert changed."""
+    return xtr_root(base) / "history"
 
 
 def manifest_path(base=None):

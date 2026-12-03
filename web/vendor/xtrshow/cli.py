@@ -56,7 +56,13 @@ import argparse
 from datetime import datetime
 from pathlib import Path
 
-from xtrshow import XTR_DIRNAME, get_version, manifest_path, migrate_legacy_state
+from xtrshow import (
+    XTR_DIRNAME,
+    get_version,
+    manifest_path,
+    migrate_legacy_state,
+    use_utf8_output,
+)
 from xtrshow.repatch import format_mode, format_owner
 
 
@@ -458,7 +464,42 @@ def main_curses(stdscr, root_node, hidden_count):
                 continue  # Return to tree view
 
 
+def render_prompt(text, version=None):
+    """
+    Stamp the xtrshow version into the bundled prompt, just under its title.
+
+    The version comes from the installed distribution (get_version), so the
+    asset file itself stays version-free and never needs a release bump. A
+    prompt pasted into a chat then records which xtrshow it describes.
+    """
+    if version is None:
+        version = get_version()
+    stamp = f"_xtrshow {version}_"
+    lines = text.splitlines(keepends=True)
+    if lines and lines[0].startswith("# "):
+        return lines[0] + "\n" + stamp + "\n" + "".join(lines[1:])
+    return stamp + "\n\n" + text
+
+
+def flat_name(path, flavour=os.path):
+    """
+    One file name for a path: its separators become double underscores.
+
+    A Windows drive loses its colon on the way ("C:\\src\\a.py" becomes
+    "C__src__a.py"). A colon cannot be part of a file name there, so an
+    absolute path used to make --multi write nothing at all. `flavour` is
+    the path module whose rules apply; the tests pass ntpath and posixpath.
+    """
+    drive, tail = flavour.splitdrive(path)
+    name = drive.replace(":", "") + tail
+    for sep in (flavour.sep, flavour.altsep):
+        if sep:
+            name = name.replace(sep, "__")
+    return name
+
+
 def main():
+    use_utf8_output()
     parser = argparse.ArgumentParser(description="Interactive file tree selector")
     parser.add_argument(
         "-v", "--version", action="version", version=f"%(prog)s {get_version()}"
@@ -529,7 +570,7 @@ def main():
     if args.prompt:
         prompt_path = Path(__file__).parent / "assets" / "llm_prompt.md"
         try:
-            print(prompt_path.read_text())
+            print(render_prompt(prompt_path.read_text(encoding="utf-8")))
         except FileNotFoundError:
             print(f"Error: prompt file not found at {prompt_path}", file=sys.stderr)
             sys.exit(1)
@@ -574,7 +615,11 @@ def main():
                     file=sys.stderr,
                 )
                 sys.exit(1)
-            result = [l for l in MANIFEST_PATH.read_text().splitlines() if l.strip()]
+            result = [
+                l
+                for l in MANIFEST_PATH.read_text(encoding="utf-8").splitlines()
+                if l.strip()
+            ]
             if not result:
                 print("Error: .xtr/manifest is empty.", file=sys.stderr)
                 sys.exit(1)
@@ -586,7 +631,7 @@ def main():
             # Save manifest after a fresh TUI selection
             if not args.update:
                 MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
-                MANIFEST_PATH.write_text("\n".join(result) + "\n")
+                MANIFEST_PATH.write_text("\n".join(result) + "\n", encoding="utf-8")
 
             output = []
             multi_dir = None
@@ -602,7 +647,7 @@ def main():
 
             for path in result:
                 try:
-                    with open(path, "r") as f:
+                    with open(path, "r", encoding="utf-8") as f:
                         content = f.read().replace("\r\n", "\n")
                         root_ext = os.path.splitext(path)
                         file_extension = root_ext[1]
@@ -638,9 +683,8 @@ def main():
 """
                         if multi_dir:
                             # Replace path separators with double underscore for flat filename
-                            safe_name = path.replace(os.sep, "__") + ".xtr.md"
-                            out_path = multi_dir / safe_name
-                            with open(out_path, "w") as out_f:
+                            out_path = multi_dir / (flat_name(path) + ".xtr.md")
+                            with open(out_path, "w", encoding="utf-8") as out_f:
                                 out_f.write(block.strip())
                         else:
                             output.append(block)
@@ -651,7 +695,7 @@ def main():
             if not multi_dir:
                 final_output = "\n".join(output)
                 if args.outfile:
-                    with open(args.outfile, "w") as outfile:
+                    with open(args.outfile, "w", encoding="utf-8") as outfile:
                         outfile.write(final_output)
                 else:
                     print(final_output)
