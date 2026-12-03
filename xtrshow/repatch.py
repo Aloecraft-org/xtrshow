@@ -23,6 +23,7 @@ from xtrshow import (
     absolute,
     backup_root as default_backup_root,
     get_version,
+    history_path,
     migrate_legacy_state,
     use_utf8_output,
 )
@@ -1575,15 +1576,37 @@ def _print_hunk_report(hunk_stats, file_delta_total, filepath, output_fn):
         output_fn(line)
 
 
-def apply_changes(changes_dict, patch_source_path=None, allow_special_modes=False):
+def apply_changes(
+    changes_dict, patch_source_path=None, allow_special_modes=False, record_history=True
+):
     """
     Applies parsed changes to files.
 
     Returns one result per file, in patch order: `{"path", "items"}`, where
     each item is a block's `{"label", "auto", "status"}`. See _record,
     result_failed and result_changed.
+
+    The run is appended to .xtr/history (see _record_apply), so a bare
+    `xtrpatch --revert` can undo exactly what it changed.
     """
     results = []
+    # What each target held before the run, and which backup each one got,
+    # for .xtr/history. Taken up front so the record describes the files as
+    # this run found them, whatever happens part way through.
+    before = {filepath: _hash_or_none(filepath) for filepath in changes_dict}
+    versions = {}
+    try:
+        _apply_each(
+            changes_dict, patch_source_path, allow_special_modes, results, versions
+        )
+    finally:
+        if record_history:
+            _record_apply(patch_source_path, results, before, versions)
+    return results
+
+
+def _apply_each(changes_dict, patch_source_path, allow_special_modes, results, versions):
+    """The body of apply_changes: one file at a time, results appended as it goes."""
     for filepath, blocks in changes_dict.items():
         log_buffer = []
         items = []
@@ -1604,6 +1627,7 @@ def apply_changes(changes_dict, patch_source_path=None, allow_special_modes=Fals
             version = _apply_content_changes(
                 filepath, content_blocks, patch_source_path, output, log_buffer, items
             )
+        versions[filepath] = version
 
         # Directives run after the file's hunks: structured edits, then
         # renames, then attributes.
@@ -1626,6 +1650,7 @@ def apply_changes(changes_dict, patch_source_path=None, allow_special_modes=Fals
                     archive_patch_file(patch_source_path, filepath, version)
                 elif not backup_path:
                     version = 0
+                versions[filepath] = version
             failed = bool(struct_ops) and _apply_struct_ops(
                 filepath, struct_ops, output, items
             )
@@ -1639,7 +1664,6 @@ def apply_changes(changes_dict, patch_source_path=None, allow_special_modes=Fals
                 filepath, attr_ops, output, allow_special_modes, items
             )
         save_log_file("\n".join(log_buffer), filepath, version or 0)
-    return results
 
 
 def _apply_content_changes(
@@ -1735,6 +1759,392 @@ def _apply_content_changes(
     return version
 
 
+# --- History ---------------------------------------------------------------
+#
+# .xtr/history is a JSON Lines log, one object per apply or revert, appended
+# and never rewritten. A bare `xtrpatch --revert` reads it to undo the last
+# apply exactly: the files that run changed and no others, each put back from
+# the backup that run took, and only while each file still holds what that
+# run left in it. Going by the log rather than by a file name means it does
+# not matter which patch file the patch was pasted into, and a run that
+# failed part way records what it did change, not what it meant to.
+#
+#   {"format": 1, "id": 7, "time": "2026-12-03T20:10:04Z", "action": "apply",
+#    "patch": "scratch.patch", "patch_sha256": "…",
+#    "files": [{"path": "src/a.py", "before": "<sha256>", "after": "<sha256>",
+#               "backup": ".xtr/backup/src/a.py.3.orig",
+#               "items": [{"label": "Add timeout", "auto": false,
+#                          "status": "APPLIED"}, …]}, …]}
+#
+# A revert adds {"action": "revert", "reverts": 7, "complete": true, …} with
+# the same per-file fields; "reverts" is null for `--revert <file>`. "before"
+# and "after" are null for a file that did not exist. Paths are relative to
+# the directory .xtr/ sits in, '/'-separated, or absolute for a target
+# outside it.
+
+HISTORY_FORMAT = 1
+
+
+def _hash_or_none(path):
+    """SHA-256 of a file, or None when there is no file there."""
+    try:
+        return _compute_checksum(path)
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+        return None
+    except PermissionError:
+        if os.path.isdir(path):
+            return None  # Windows says "denied" for opening a directory.
+        raise
+
+
+def _history_name(path):
+    """How a path is written in the history. See the comment above."""
+    full = absolute(path)
+    try:
+        return full.relative_to(Path.cwd()).as_posix()
+    except ValueError:
+        return str(full)
+
+
+def _backup_file(filepath, version):
+    """The .orig a given backup version of `filepath` lives at."""
+    backup_dir, filename = _backup_location(filepath)
+    suffix = ".orig" if version == 0 else f".{version}.orig"
+    return backup_dir / (filename + suffix)
+
+
+def read_history():
+    """
+    Every entry in .xtr/history, oldest first. A line that does not parse
+    (a run killed mid-write, a hand edit) is skipped with a warning rather
+    than taking the whole log down with it.
+    """
+    try:
+        text = history_path().read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    entries = []
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            entry = None
+        if isinstance(entry, dict) and isinstance(entry.get("id"), int):
+            entries.append(entry)
+        else:
+            print(f"  ! Warning: skipping unreadable line {number} of {history_path()}")
+    return entries
+
+
+def _append_history(entry):
+    """Add one entry to .xtr/history and return its id."""
+    from datetime import datetime, timezone
+
+    path = history_path()
+    entry_id = max((e["id"] for e in read_history()), default=0) + 1
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    line = json.dumps(
+        dict({"format": HISTORY_FORMAT, "id": entry_id, "time": stamp}, **entry),
+        ensure_ascii=False,
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # A run killed mid-write can leave a last line with no newline. Start a
+    # fresh one rather than gluing this entry onto it.
+    lead = ""
+    try:
+        with open(path, "rb") as f:
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                lead = "\n"
+    except (FileNotFoundError, OSError):
+        pass
+    with open(path, "a", encoding="utf-8", newline="\n") as f:
+        f.write(lead + line + "\n")
+        f.flush()
+        try:
+            os.fsync(f.fileno())
+        except OSError:
+            pass
+    return entry_id
+
+
+def _file_record(path, before, after, backup, items):
+    if backup is not None:
+        try:
+            backup = Path(backup).relative_to(Path.cwd()).as_posix()
+        except ValueError:
+            backup = str(backup)
+    return {
+        "path": _history_name(path),
+        "before": before,
+        "after": after,
+        "backup": backup,
+        "items": [
+            {"label": i.get("label"), "auto": i.get("auto", False), "status": i["status"]}
+            for i in items
+        ],
+    }
+
+
+def _record_apply(patch_source_path, results, before, versions):
+    """Append what an apply_changes run did to .xtr/history."""
+    try:
+        files = []
+        for result in results:
+            path = result["path"]
+            version = versions.get(path)
+            backup = None if version is None else _backup_file(path, version)
+            files.append(
+                _file_record(
+                    path, before.get(path), _hash_or_none(path), backup, result["items"]
+                )
+            )
+        entry = {"action": "apply", "patch": None, "patch_sha256": None}
+        if patch_source_path:
+            entry["patch"] = _history_name(patch_source_path)
+            entry["patch_sha256"] = _hash_or_none(patch_source_path)
+        entry["files"] = files
+        _append_history(entry)
+    except Exception as e:
+        print(f"  ! Warning: Failed to record history: {e}")
+
+
+def _record_revert(reverts, files, complete=True):
+    try:
+        _append_history(
+            {"action": "revert", "reverts": reverts, "complete": complete, "files": files}
+        )
+    except Exception as e:
+        print(f"  ! Warning: Failed to record history: {e}")
+
+
+def _changed_by(record):
+    """True when an apply changed this file: its contents, or its mode/owner."""
+    return record.get("before") != record.get("after") or any(
+        i.get("status") == "APPLIED" for i in record.get("items", [])
+    )
+
+
+def _local_time(when):
+    """A history timestamp (UTC) as `2026-12-03 15:10` in local time."""
+    from datetime import datetime, timezone
+
+    try:
+        stamp = datetime.strptime(when, "%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError):
+        return str(when)
+    return stamp.replace(tzinfo=timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M")
+
+
+def _describe(entry):
+    """`#7, scratch.patch, 2026-12-03 15:10` in local time."""
+    patch = entry.get("patch") or "no patch file"
+    return f"#{entry['id']}, {patch}, {_local_time(entry.get('time'))}"
+
+
+def _last_undoable(entries):
+    """
+    The most recent apply that changed something and has not been reverted
+    in full, with the file records it changed. (None, []) when there is none.
+    Applies that changed nothing are passed over, and said so.
+    """
+    done = {
+        e.get("reverts")
+        for e in entries
+        if e.get("action") == "revert" and e.get("complete", True)
+    }
+    for entry in reversed(entries):
+        if entry.get("action") != "apply" or entry["id"] in done:
+            continue
+        files = [f for f in entry.get("files", []) if _changed_by(f)]
+        if files:
+            return entry, files
+        print(f"  (Passing over {_describe(entry)}: it changed nothing.)")
+    return None, []
+
+
+def _short(digest):
+    return "no file" if digest is None else digest[:12] + "…"
+
+
+def _check_revertible(entry, files):
+    """
+    Why the files of `entry` cannot be put back, as a list of lines. Empty
+    when every file holds what that apply left in it (or already holds what
+    it found), and every backup needed is there and unchanged.
+    """
+    problems = []
+    for record in files:
+        path = record["path"]
+        current = _hash_or_none(path)
+        if current == record["after"]:
+            pass
+        elif current == record["before"]:
+            continue  # Already as it was before the apply.
+        elif current is None:
+            problems.append(f"{path} was deleted after #{entry['id']} changed it.")
+            continue
+        elif record["after"] is None:
+            problems.append(f"{path} was created again after #{entry['id']} deleted it.")
+            continue
+        else:
+            problems.append(
+                f"{path} has changed since #{entry['id']} was applied "
+                f"(expected {_short(record['after'])}, found {_short(current)})."
+            )
+            continue
+        if record["before"] is None:
+            continue  # Created by the apply: reverting deletes it.
+        backup = record.get("backup")
+        if not backup:
+            problems.append(f"{path}: no backup was recorded for it.")
+        elif _hash_or_none(backup) != record["before"]:
+            what = "is missing" if not os.path.exists(backup) else "does not match"
+            problems.append(f"{path}: its backup {backup} {what}.")
+    return problems
+
+
+def _restore_record(record):
+    """Put one file back as the apply found it. Returns True on success."""
+    path = record["path"]
+    current = _hash_or_none(path)
+    if current == record["before"] and current != record["after"]:
+        print(f"  ⏭️  {path} is already as it was.")
+        return True
+    try:
+        if record["before"] is None:
+            os.remove(path)
+            try:
+                _state_checksum_path(path).unlink(missing_ok=True)
+            except OSError:
+                pass
+            print(f"  🗑️  {path} ... removed (the patch created it)")
+            return True
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(record["backup"], path)
+        # See revert_file: the restore happened now, not when the backup
+        # was taken, and git on Windows needs to see that.
+        try:
+            os.utime(path, None)
+        except OSError:
+            pass
+        _restore_attrs(record["backup"], path)
+        _save_state_checksum(path)
+        print(f"  ✓ {path} ... restored from {record['backup']}")
+        return True
+    except OSError as e:
+        print(f"  ❌ {path} ... could not be restored: {e}")
+        return False
+
+
+def revert_last(plan=None):
+    """
+    Undo the most recent apply in .xtr/history that is not undone yet.
+
+    Returns results in apply_changes' shape, or None when nothing was
+    reverted (no history, or a file has changed since; the reason is
+    printed). `plan` is the (entry, files) _plan_revert returned, checked
+    again here because --git-commit may have stashed files in between.
+    """
+    entry, files = plan if plan else _plan_revert()
+    if entry is None:
+        return None
+    problems = _check_revertible(entry, files)
+    if problems:
+        _print_refusal(entry, problems)
+        return [
+            {"path": f["path"], "items": [{"label": None, "auto": True, "status": "FAILED"}]}
+            for f in files
+        ]
+
+    count = len(files)
+    print(f"Reverting {_describe(entry)} ({count} file{'s' if count != 1 else ''})")
+    results, records, complete = [], [], True
+    for record in files:
+        before = _hash_or_none(record["path"])
+        ok = _restore_record(record)
+        complete = complete and ok
+        applied = [i for i in record.get("items", []) if i.get("status") == "APPLIED"]
+        status = "APPLIED" if ok else "FAILED"
+        items = [
+            {"label": i.get("label"), "auto": i.get("auto", False), "status": status}
+            for i in applied
+        ] or [{"label": None, "auto": True, "status": status}]
+        results.append({"path": record["path"], "items": items})
+        records.append(
+            _file_record(
+                record["path"], before, _hash_or_none(record["path"]),
+                record.get("backup"), items,
+            )
+        )
+    _record_revert(entry["id"], records, complete)
+    return results
+
+
+def _plan_revert():
+    """(entry, files) for a bare --revert, printing why when there is none."""
+    entries = read_history()
+    if not entries:
+        print(f"Nothing to revert: there is no history in {XTR_DIRNAME}/history yet.")
+        print("To restore a file from its latest backup: xtrpatch --revert <file>")
+        return None, []
+    entry, files = _last_undoable(entries)
+    if entry is None:
+        print("Nothing to revert: every apply in the history is already undone.")
+    return entry, files
+
+
+def _print_refusal(entry, problems):
+    print(f"Not reverting {_describe(entry)}. Nothing was changed:")
+    for problem in problems:
+        print(f"  ⚠️  {problem}")
+    print(
+        "Reverting would throw away those changes. Undo them first, or restore "
+        "a file from its latest backup with: xtrpatch --revert <file>"
+    )
+
+
+def print_history(limit=10):
+    """`xtrpatch --history`: the last few entries, newest last."""
+    entries = read_history()
+    if not entries:
+        print(f"No history in {XTR_DIRNAME}/history yet.")
+        return
+    undone = {e.get("reverts") for e in entries if e.get("action") == "revert"}
+    for entry in entries[-limit:]:
+        files = entry.get("files", [])
+        if entry.get("action") == "apply":
+            changed = [f for f in files if _changed_by(f)]
+            failed = sum(
+                1 for f in files for i in f.get("items", []) if i.get("status") in FAILURE_STATUSES
+            )
+            tag = "  (reverted)" if entry["id"] in undone else ""
+            note = f", {failed} failed" if failed else ""
+            print(f"{_describe(entry)}: applied, {len(changed)} file(s) changed{note}{tag}")
+        else:
+            target = f"#{entry['reverts']}" if entry.get("reverts") else "by file"
+            print(f"#{entry['id']}, {_local_time(entry.get('time'))}: revert {target}")
+        for f in files:
+            mark = "*" if _changed_by(f) else " "
+            print(f"    {mark} {f['path']}")
+
+
+def _revert_files(targets):
+    """`--revert <file>`: revert_file for each, recorded in the history."""
+    results, records = [], []
+    for target in targets:
+        before = _hash_or_none(target)
+        result = revert_file(target)
+        results.append(result)
+        records.append(
+            _file_record(target, before, _hash_or_none(target), None, result["items"])
+        )
+    _record_revert(None, records, all(not result_failed(r) for r in results))
+    return results
+
+
 def _revert_targets(candidate):
     """
     What `--revert <candidate>` should restore: every file a patch names when
@@ -1816,7 +2226,15 @@ def main():
     )
 
     parser.add_argument(
-        "--revert", action="store_true", help="Revert file(s) to latest backup"
+        "--revert",
+        action="store_true",
+        help="Undo the last apply (from .xtr/history); with a file or patch, "
+        "restore those files from their latest backups instead",
+    )
+    parser.add_argument(
+        "--history",
+        action="store_true",
+        help="List the recent applies and reverts in .xtr/history",
     )
     parser.add_argument(
         "--allow-special-modes",
@@ -1856,7 +2274,7 @@ def main():
         "skip when there is no terminal)",
     )
     parser.add_argument(
-        "args", nargs="*", help="File to revert, or Patch file to apply"
+        "args", nargs="*", help="Patch file to apply, or file to revert"
     )
 
     args = parser.parse_args()
@@ -1870,12 +2288,49 @@ def main():
             if given:
                 parser.error(f"{flag} needs -gc/--git-commit")
 
-    if not args.args:
+    if not args.args and not args.revert and not args.history:
         parser.print_help()
         sys.exit(1)
 
     for src_path, dest_path in migrate_legacy_state():
         print(f"  ↪ Moved {src_path.name} into {XTR_DIRNAME}/{dest_path.name}")
+
+    if args.history:
+        print_history()
+        sys.exit(0)
+
+    if args.revert and not args.args:
+        # Bare --revert: undo the last apply, going by .xtr/history. Checked
+        # here first so a refusal never stashes anything under -gc; checked
+        # again inside, after any stash, before a file is written.
+        plan = _plan_revert()
+        entry, files = plan
+        if entry is None:
+            sys.exit(1)
+        problems = _check_revertible(entry, files)
+        if problems:
+            _print_refusal(entry, problems)
+            sys.exit(1)
+        seen = {f["path"]: _hash_or_none(f["path"]) for f in files}
+
+        def action():
+            # Under -gc, git may have stashed a target in between. Then the
+            # file on disk is the committed one, the apply being undone was
+            # never committed, and the stash pop would put it straight back.
+            moved = [p for p, h in seen.items() if _hash_or_none(p) != h]
+            if moved:
+                print(
+                    f"Not reverting #{entry['id']}: stashing changed "
+                    f"{', '.join(moved)}, so that apply was never committed. "
+                    "Revert it without -gc, or commit it first."
+                )
+                return [
+                    {"path": p, "items": [{"label": None, "auto": True, "status": "FAILED"}]}
+                    for p in moved
+                ]
+            return revert_last(plan) or []
+
+        sys.exit(_run(args, list(seen), action, revert=True))
 
     if args.revert:
         targets = _revert_targets(args.args[0])
@@ -1883,7 +2338,7 @@ def main():
             _run(
                 args,
                 targets,
-                lambda: [revert_file(target) for target in targets],
+                lambda: _revert_files(targets),
                 revert=True,
             )
         )

@@ -146,7 +146,7 @@ On any failure, an **error report** (`.rpterr`) is written next to the backup, b
 * **Patch archive:** the applied patch is stored alongside each backup (`<filename>.patch`).
 * **External-edit detection:** a checksum of the post-patch state is recorded; if the file changes outside the patch loop, the next apply warns you.
 
-Add `.xtr/` to your `.gitignore` — it holds the manifest, backups, and `--multi` output.
+Add `.xtr/` to your `.gitignore` — it holds the manifest, backups, the apply history, and `--multi` output.
 
 Upgrading from 1.2 or earlier? The first run of either command folds the old
 `.xtrpatch/`, `.xtrshow_manifest`, and `.xtrshow/` into `.xtr/` and says so. Your
@@ -155,11 +155,36 @@ revert history moves with it. An existing `.xtr/` is never overwritten.
 ### Reverting Changes
 
 ```bash
-xtrpatch --revert src/main.py    # restore a file from its latest backup
-xtrpatch --revert changes.patch  # revert every file targeted by a patch
+xtrpatch --revert                # undo the last apply
+xtrpatch --history               # list recent applies and reverts
+xtrpatch --revert src/main.py    # restore one file from its latest backup
+xtrpatch --revert changes.patch  # same, for every file a patch names
 ```
 
-Revert restores the **most recent** backup — run it repeatedly to walk further back.
+A bare `--revert` undoes the most recent apply that is not undone yet. It does
+not care which file the patch was in, so pasting every patch into one scratch
+file works. Run it again to undo the apply before that.
+
+It goes by `.xtr/history`, where every apply and revert adds one line: the files
+it changed, their SHA-256 before and after, which blocks applied or failed, and
+the backup each file got. So it restores exactly what that apply changed:
+
+* After a **partial apply**, only files that actually changed are restored. A
+  file where every block failed is left alone.
+* A file the patch **created** is removed; one it **deleted** comes back.
+* If a file has **changed since** the apply (you edited it, or another tool
+  did), nothing is reverted:
+
+  ```
+  Not reverting #7, scratch.patch, 2026-12-03 15:10. Nothing was changed:
+    ⚠️  src/app.py has changed since #7 was applied (expected a97208680ccf…, found b40aa8391ed8…).
+  ```
+
+  Undo the edit first, or restore that file from its backup with
+  `xtrpatch --revert <file>`.
+
+`--revert <file>` works as before: it restores the file's most recent backup,
+whatever made it. Running it twice restores the same backup again.
 
 ### Committing with Git
 
@@ -235,7 +260,7 @@ With no terminal it does not commit. `--git-on-error commit` and `--git-on-error
 **Reverting.** `--revert` takes the same flags and follows the same rules:
 
 ```bash
-xtrpatch --revert -gc changes.patch
+xtrpatch --revert -gc
 ```
 
 ```
@@ -248,7 +273,9 @@ b.py
   - Set x to 2
 ```
 
-The comments come from the patch archived beside the backup being restored, so the message describes the change actually undone even if a later patch touched the file.
+The comments come from the history entry of the apply being undone (with `--revert <file>`, from the patch archived beside the backup), so the message describes the change actually undone even if a later patch touched the file.
+
+A bare `--revert -gc` expects the apply it undoes to have been committed. If it was not, stashing would take it away and putting the stash back would return it, so it stops and says so. Revert without `-gc` in that case.
 
 ---
 

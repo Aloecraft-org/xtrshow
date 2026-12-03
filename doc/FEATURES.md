@@ -31,7 +31,8 @@
 * **Atomic Backups:** Every modification triggers a backup under the project's `.xtr/backup/` directory.
 * **Versioning History:** Backups are versioned (e.g., `file.py.orig`, `file.py.1.orig`, `file.py.2.orig`), allowing you to step back through multiple changes.
 * **Patch Archival:** The patch file used to create a change is archived alongside the backup (`file.py.1.patch`), linking the *cause* (the patch) to the *effect* (the backup).
-* **Revert Capability:** Built-in `--revert` command to restore files to their previous state instantly.
+* **Revert Capability:** `--revert` undoes the last apply. It goes by `.xtr/history`, a log of what each apply and revert actually changed, so it puts back only the files a run changed (a partial apply included), and refuses, changing nothing, if one of them has been edited since. Repeat it to undo earlier applies. `--revert <file>` still restores one file from its latest backup.
+* **History:** `--history` lists the recent applies and reverts.
 
 ### 📦 Git Commit
 * **One Step Apply and Commit:** `-gc` / `--git-commit` commits the files the patch changed on the current branch, and nothing else. Backups, the patch file, and unrelated work stay out.
