@@ -97,6 +97,11 @@ def backup_root(base=None):
     return xtr_root(base) / "backup"
 
 
+def history_path(base=None):
+    """xtrpatch's append-only log of what each apply and revert changed."""
+    return xtr_root(base) / "history"
+
+
 def manifest_path(base=None):
     """Where xtrshow records the last selection for --update."""
     return xtr_root(base) / "manifest"

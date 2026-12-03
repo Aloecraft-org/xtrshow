@@ -1356,6 +1356,65 @@ def test_revert_stash_and_commit(repo, run, tty):
     assert stash_list() == []
 
 
+def test_bare_revert_commits_the_last_apply(repo, run):
+    """Bare --revert goes by .xtr/history, whatever the patch file holds now."""
+    patch = write_patch(PATCH_FOO, "scratch.patch")
+    run("-gc", patch)
+    run("-gc", write_patch(PATCH_X, "scratch.patch"))
+    write_patch("pasted over again", "scratch.patch")
+    code, out = run("--revert", "-gc")
+    assert code == 0, out
+    assert commit_count() == 4
+    assert last_message() == "[xtrpatch] Revert: Set x to 2\n\na.py\n  - Set x to 2"
+    assert "timeout=30" in git("show", "HEAD:a.py")
+    code, out = run("--revert", "-gc")
+    assert code == 0, out
+    assert git("show", "HEAD:a.py") == A_PY
+    assert status() == []
+
+
+def test_bare_revert_of_a_partial_apply_commits_what_applied(repo, run):
+    run("-gc", "--git-on-error", "commit", write_patch(PATCH_PARTIAL))
+    code, out = run("--revert", "-gc")
+    assert code == 0, out
+    assert last_message() == (
+        "[xtrpatch] Revert: Add timeout to foo\n\na.py\n  - Add timeout to foo"
+    )
+    assert git("show", "HEAD:a.py") == A_PY
+
+
+def test_bare_revert_refuses_before_stashing(repo, run, tty):
+    """A file changed since the apply stops the revert before git is asked."""
+    run("-gc", write_patch(PATCH_FOO))
+    (repo / "a.py").write_text((repo / "a.py").read_text() + "# later work\n")
+    tty()  # any prompt fails the test
+    code, out = run("--revert", "-gc")
+    assert code == 1
+    assert "a.py has changed since #1 was applied" in out
+    assert stash_list() == []
+    assert commit_count() == 2
+    assert (repo / "a.py").read_text().endswith("# later work\n")
+
+
+def test_bare_revert_of_an_uncommitted_apply_after_a_stash(repo, run, tty):
+    """
+    The apply was not committed, so stashing takes it away, and putting the
+    stash back would bring it back. Say so instead of pretending to revert.
+    """
+    run(write_patch(PATCH_FOO))
+    patched = (repo / "a.py").read_text()
+    tty("y")
+    code, out = run("--revert", "-gc")
+    assert code == 1
+    assert "so that apply was never committed" in out
+    assert (repo / "a.py").read_text() == patched
+    assert stash_list() == []
+    assert commit_count() == 1
+    code, out = run("--revert")  # without -gc it goes ahead
+    assert code == 0, out
+    assert (repo / "a.py").read_text() == A_PY
+
+
 def test_revert_outside_a_repository(tmp_path, monkeypatch, run):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "a.py").write_text(A_PY)

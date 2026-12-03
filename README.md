@@ -54,7 +54,7 @@ xtrshow -p   # prints a copy-pasteable instruction block
 xtrpatch changes.txt
 ```
 
-Made a mistake? `xtrpatch --revert changes.txt` unwinds every file the patch touched.
+Made a mistake? `xtrpatch --revert` undoes the last apply, whatever file the patch was in.
 
 > **Tip:** Iterating on the same files? `xtrshow --update` re-exports your last selection without opening the TUI.
 
@@ -93,7 +93,7 @@ LLMs are unreliable at producing valid unified diffs — line numbers drift, con
 * **Permissions and ownership:** `! CHMOD +x` / `! CHMOD 644` and `! CHOWN user:group` lines under a file header, applied after that file's hunks and restored by `--revert`. Adding setuid/setgid/sticky bits needs `--allow-special-modes`.
 * **Idempotent:** re-applying a patch detects already-applied hunks and skips them.
 * **Error reports:** failed applies generate a `.rpterr` bundle (original + patch + log) you can paste straight back to the LLM.
-* **Undo button:** `--revert` restores the most recent backup — per file, or for every file in a patch.
+* **Undo button:** `--revert` undoes the last apply, exactly the files it changed, and refuses if one has changed since. Run it again to undo the apply before. `--revert <file>` restores a file (or every file in a patch) from its latest backup.
 * **Git commit:** `-gc` commits exactly the files the patch changed, with the patch's `@` comments as the message. Works with `--revert` too. Every git check runs before a file is touched.
 
 ## License
