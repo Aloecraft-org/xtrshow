@@ -7,6 +7,66 @@ edit that file, then run `technoproj-changelog generate`.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.5.0] - 2026-12-03
+
+`v1.5.0`
+
+xtrpatch can change a value in a JSON, XML or YAML file by naming
+where it is, and a bare `--revert` undoes the last apply from a
+history log. Windows is tested in CI, and what that first run found
+is fixed. The core install still has no dependencies; YAML support
+is the optional `xtrshow[yaml]` extra.
+
+### Added
+
+- `! SET <path> = <value>`, `! DEL <path>` and `! APPEND <path> =
+  <value>` under a file header, for JSON and XML files. JSON paths
+  are jq-style (`.a.b`, `.items[0]`) and also read files with
+  comments and trailing commas, such as tsconfig.json; XML paths are
+  a small XPath subset. Only the edited span of text changes, so
+  indentation, key order, comments and line endings stay as they
+  were, and new entries copy their neighbours' layout. Running a
+  patch twice is a no-op, every result is parsed again before it is
+  written, and `--revert` undoes the edits.
+- The same three directives for YAML files (`.yaml`, `.yml`, or a
+  leading `---`), with the JSON path syntax and the same
+  text-preserving edits. This needs ruamel.yaml, installed by
+  `pip install "xtrshow[yaml]"`. Without it a YAML directive fails
+  with that install command while the rest of the patch applies.
+  The core install still has no dependencies.
+- A bare `xtrpatch --revert`, which undoes the most recent apply not
+  yet undone, restoring only the files it changed. Every apply and
+  revert appends a line to `.xtr/history`, and the revert refuses,
+  changing nothing, when a file no longer holds what the apply left
+  or its backup is gone. Repeating it walks further back.
+  `--revert <file>` is unchanged.
+- `--history`, which lists recent applies and reverts from
+  `.xtr/history`.
+- `xtrshow --prompt` prints the xtrshow version under the prompt's
+  title, so a pasted prompt records which release it describes.
+
+### Fixed
+
+- Windows: text files are read and written as UTF-8 instead of the
+  ANSI code page; output to a pipe or file no longer stops with a
+  UnicodeEncodeError; `xtrshow --multi` writes absolute paths whose
+  drive letter used to break the file name; `-gc` no longer prompts
+  a process with no console; and `--revert` finds the backup of a
+  deleted file on Python 3.9.
+- A hunk keeps the file's line endings instead of writing the
+  platform's, so an LF file no longer comes out CRLF on Windows and
+  a CRLF file no longer comes out LF elsewhere.
+- A reverted file gets a current modification time, so git and make
+  see it as changed, and a revert no longer fails if setting that
+  time does.
+- Patch files are read however they were saved: a byte-order mark
+  is skipped, UTF-16 (Windows PowerShell 5 redirection) is decoded,
+  and other non-UTF-8 text falls back to the locale's encoding
+  instead of stopping with a traceback.
+- The docs no longer claim that repeating `--revert <file>` walks
+  further back; the bare `--revert` does that.
+
+
 ## [1.4.0] - 2026-11-28
 
 `v1.4.0`

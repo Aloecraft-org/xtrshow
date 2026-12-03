@@ -21,7 +21,16 @@ const metaPyodide = document
 const PYODIDE_URL =
   new URLSearchParams(location.search).get("pyodide") ||
   (metaPyodide || `https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`);
-const VENDOR_FILES = ["__init__.py", "cli.py", "repatch.py"];
+const VENDOR_FILES = [
+  "__init__.py",
+  "cli.py",
+  "repatch.py",
+  "gitcommit.py",
+  "structedit.py",
+  "jsonedit.py",
+  "xmledit.py",
+  "yamledit.py",
+];
 const PATCH_NAME = "xpatch.txt";
 
 const REDUCED = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
